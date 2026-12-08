@@ -1,0 +1,244 @@
+//! The shell port: the only way the agent reaches a shell.
+//!
+//! The port speaks lakeija's own types: a command goes in as text and a
+//! [`CommandResult`] comes back, whatever happened inside the shell. Host
+//! commands are registered through [`HostCommand`]. The bashkit adapter,
+//! [`BashkitShell`], is the only code that knows which shell runs underneath.
+
+mod bashkit_shell;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+
+pub use self::bashkit_shell::BashkitShell;
+
+/// The default per-command timeout: 10 minutes.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+/// The default output budget: the most bytes of stdout and stderr together
+/// that one command passes on before its middle is cut.
+pub const DEFAULT_OUTPUT_BUDGET: usize = 30_000;
+
+/// What one command produced. Every command gets one, including commands the
+/// shell rejected: those carry the reason on stderr and a non-zero exit code.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CommandResult {
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: i32,
+}
+
+impl CommandResult {
+    /// A successful result with `stdout`.
+    pub fn ok(stdout: impl Into<String>) -> Self {
+        Self {
+            stdout: stdout.into(),
+            stderr: String::new(),
+            exit_code: 0,
+        }
+    }
+
+    /// A failed result with `stderr` and `exit_code`.
+    pub fn error(stderr: impl Into<String>, exit_code: i32) -> Self {
+        Self {
+            stdout: String::new(),
+            stderr: stderr.into(),
+            exit_code,
+        }
+    }
+}
+
+/// A shell the agent drives, one command at a time. State (working directory,
+/// variables, functions, aliases) carries over from one call to the next.
+#[async_trait]
+pub trait Shell: Send {
+    /// Run `command` and return its result. Never fails: a rejected command
+    /// comes back as a result with stderr and a non-zero exit code.
+    async fn run(&mut self, command: &str) -> CommandResult;
+}
+
+/// A command the host provides to the shell, such as `finish`.
+///
+/// It runs in-process, inside pipes, `&&` and `$()` like any other command.
+#[async_trait]
+pub trait HostCommand: Send + Sync {
+    /// The name the shell knows the command by.
+    fn name(&self) -> &str;
+
+    /// Run the command with its arguments (without the name) and its stdin,
+    /// if something was piped into it.
+    async fn run(&self, args: &[String], stdin: Option<&str>) -> HostCommandOutput;
+}
+
+/// What a host command returns: its result, and whether the rest of the
+/// script must not run (as with `exit`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostCommandOutput {
+    pub result: CommandResult,
+    pub end_script: bool,
+}
+
+impl HostCommandOutput {
+    /// End the script after this command. Output written before it is kept.
+    pub fn and_end_script(mut self) -> Self {
+        self.end_script = true;
+        self
+    }
+}
+
+impl From<CommandResult> for HostCommandOutput {
+    fn from(result: CommandResult) -> Self {
+        Self {
+            result,
+            end_script: false,
+        }
+    }
+}
+
+/// How to set up a shell for one run.
+#[derive(Clone)]
+pub struct ShellSettings {
+    /// The project directory, mounted read-write at `/work`.
+    pub project_dir: PathBuf,
+    /// The run's brief, shown read-only at `/task/brief.md`.
+    pub brief: String,
+    /// The wall-clock limit of one command.
+    pub timeout: Duration,
+    /// The most bytes of stdout and stderr together one command passes on.
+    pub output_budget: usize,
+    /// Commands the host provides.
+    pub host_commands: Vec<Arc<dyn HostCommand>>,
+}
+
+impl ShellSettings {
+    /// Settings with the default timeout and output budget and no host commands.
+    pub fn new(project_dir: impl Into<PathBuf>, brief: impl Into<String>) -> Self {
+        Self {
+            project_dir: project_dir.into(),
+            brief: brief.into(),
+            timeout: DEFAULT_TIMEOUT,
+            output_budget: DEFAULT_OUTPUT_BUDGET,
+            host_commands: Vec::new(),
+        }
+    }
+}
+
+/// Why a shell could not be set up.
+#[derive(Debug)]
+pub enum ShellSetupError {
+    /// The project directory could not be opened.
+    ProjectDir { path: PathBuf, message: String },
+    /// A part of the virtual file system could not be put in place.
+    Mount { path: String, message: String },
+}
+
+impl std::fmt::Display for ShellSetupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ProjectDir { path, message } => {
+                write!(
+                    f,
+                    "cannot open the project directory {}: {message}",
+                    path.display()
+                )
+            }
+            Self::Mount { path, message } => write!(f, "cannot mount {path}: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for ShellSetupError {}
+
+/// Cut `result` so its stdout and stderr together hold at most about
+/// `budget` bytes. Each cut stream keeps its head (40%) and tail (60%) and
+/// says in a marker how many bytes were left out. The exit code is kept.
+pub fn cut_to_budget(result: CommandResult, budget: usize) -> CommandResult {
+    let (out_len, err_len) = (result.stdout.len(), result.stderr.len());
+    if out_len + err_len <= budget {
+        return result;
+    }
+    // A short stream is kept whole and the long one gets the rest; two long
+    // streams share the budget evenly.
+    let half = budget / 2;
+    let (out_budget, err_budget) = if err_len <= half {
+        (budget - err_len, err_len)
+    } else if out_len <= half {
+        (out_len, budget - out_len)
+    } else {
+        (half, budget - half)
+    };
+    CommandResult {
+        stdout: cut_text(&result.stdout, out_budget),
+        stderr: cut_text(&result.stderr, err_budget),
+        exit_code: result.exit_code,
+    }
+}
+
+fn cut_text(text: &str, budget: usize) -> String {
+    if text.len() <= budget {
+        return text.to_owned();
+    }
+    let head_len = budget * 2 / 5;
+    let tail_len = budget - head_len;
+    let head_end = text.floor_char_boundary(head_len);
+    let tail_start = text.ceil_char_boundary(text.len() - tail_len);
+    let cut = tail_start - head_end;
+    format!(
+        "{}\n[... {cut} bytes cut ...]\n{}",
+        &text[..head_end],
+        &text[tail_start..]
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_output_is_kept_whole() {
+        let result = CommandResult::ok("hello\n");
+        assert_eq!(cut_to_budget(result.clone(), 100), result);
+    }
+
+    #[test]
+    fn long_output_keeps_head_and_tail_and_names_the_cut() {
+        let text: String = (0..1000).map(|i| format!("{i}\n")).collect();
+        let result = cut_to_budget(CommandResult::ok(text.clone()), 1000);
+        assert!(result.stdout.starts_with("0\n1\n"));
+        assert!(result.stdout.ends_with("998\n999\n"));
+        let cut = text.len() - 1000;
+        assert!(
+            result
+                .stdout
+                .contains(&format!("[... {cut} bytes cut ...]")),
+            "{}",
+            result.stdout
+        );
+        assert!(result.stdout.len() < 1000 + 40);
+    }
+
+    #[test]
+    fn a_short_stderr_is_kept_next_to_a_long_stdout() {
+        let result = CommandResult {
+            stdout: "x".repeat(5000),
+            stderr: "warning\n".into(),
+            exit_code: 3,
+        };
+        let cut = cut_to_budget(result, 1000);
+        assert_eq!(cut.stderr, "warning\n");
+        assert_eq!(cut.exit_code, 3);
+        assert!(cut.stdout.len() < 1000 + 40);
+    }
+
+    #[test]
+    fn cuts_fall_on_character_boundaries() {
+        let text = "é".repeat(2000);
+        let cut = cut_to_budget(CommandResult::ok(text), 101);
+        assert!(cut.stdout.contains("bytes cut"));
+        assert!(cut.stdout.starts_with('é'));
+        assert!(cut.stdout.ends_with('é'));
+    }
+}

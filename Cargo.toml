@@ -13,3 +13,9 @@ edition = "2024"
 rust-version = "1.96"
 license = "MIT"
 repository = "https://github.com/Turee/lakeija"
+
+[workspace.dependencies]
+async-trait = "0.1.92"
+bashkit = { version = "=0.23.0", features = ["realfs"] }
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
