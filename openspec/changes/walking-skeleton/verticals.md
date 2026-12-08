@@ -76,10 +76,10 @@ The `ModelClient` port with lakeija's own request, message, tool-call and usage 
 
 **Acceptance:**
 
-- [ ] 3.1 Every scenario of the `model-client` spec has a passing test
-- [ ] 3.2 No OpenAI wire type appears in the port's public types
-- [ ] 3.3 `cargo tree` shows no `openssl-sys`; retry tests do not sleep for real seconds
-- [ ] 3.4 The checks pass
+- [x] 3.1 Every scenario of the `model-client` spec has a passing test
+- [x] 3.2 No OpenAI wire type appears in the port's public types
+- [x] 3.3 `cargo tree` shows no `openssl-sys`; retry tests do not sleep for real seconds
+- [x] 3.4 The checks pass
 
 ## 4. Agent loop and finish <a id="v4-agent-loop-and-finish"></a>
 
