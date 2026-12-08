@@ -1,0 +1,91 @@
+name: verticals-workflow
+version: 1
+description: broodmother planning workflow - proposal → specs → design → verticals; after the operator's approval each vertical gets a GitHub sub-issue and a worker (broodmother:change-workflow)
+artifacts:
+  - id: proposal
+    generates: proposal.md
+    description: Why the change is worth making, and which capabilities it touches
+    template: proposal.md
+    instruction: |
+      Establish WHY. Follow the template's sections.
+
+      - **Why**: 1-2 sentences on the problem and why now.
+      - **What Changes**: specific additions, modifications, removals; mark **BREAKING**.
+      - **Capabilities**: the contract with the specs. Read `openspec/specs/` first. Each new
+        capability becomes `specs/<name>/spec.md` (kebab-case); each modified one needs a delta
+        spec under its existing folder name. A change that alters no behaviour sets
+        `skip_specs: true` in `.openspec.yaml` instead, and only when the operator decided so.
+      - **Impact**: affected code, interfaces, data, dependencies.
+
+      One to two pages. Implementation detail belongs in design.md.
+    requires: []
+  - id: specs
+    generates: specs/**/*.md
+    description: Delta specifications of the behaviour the change adds, modifies or removes
+    template: spec.md
+    instruction: |
+      Define WHAT the system does, as deltas against `openspec/specs/`. One file per capability
+      in the proposal: `specs/<capability>/spec.md`.
+
+      A new capability's file opens with `## Purpose` (one or two sentences, 50+ characters);
+      archive copies it into the live spec.
+
+      Delta sections: **ADDED Requirements**; **MODIFIED Requirements** (the complete updated
+      block, copied whole from the live spec, header identical); **REMOVED Requirements** (with
+      **Reason** and **Migration**); **RENAMED Requirements** (FROM:/TO: only).
+
+      - `### Requirement: <name>`, normative text with SHALL/MUST.
+      - `#### Scenario: <name>` (exactly four hashes) with **WHEN** / **THEN** (/ **AND**)
+        bullets. Every requirement has at least one scenario.
+    requires:
+      - proposal
+  - id: design
+    generates: design.md
+    description: How the change is built, opening with the approval record
+    template: design.md
+    instruction: |
+      Explain HOW; scale the depth to the change.
+
+      - **Approval** stays first and "Pending" until the operator approves the plan in any
+        words. Drafting it is not approval.
+      - **Decisions**: each with the alternatives and why; link an ADR rather than restate it.
+      - **Test Seams**: the seams the tests exercise; agree them with the operator.
+      - **Risks / Trade-offs**: including the rare, recoverable cases accepted, not guarded.
+
+      Architecture and approach, not line-by-line steps.
+    requires:
+      - proposal
+  - id: verticals
+    generates: verticals.md
+    description: Tracer-bullet slices, each built by one worker against one sub-issue
+    template: verticals.md
+    instruction: |
+      Slice the design into verticals. The Overview table is the map; each numbered section is
+      one slice.
+
+      - A vertical is a thin end-to-end slice through every layer it touches, verifiable on its
+        own, small enough for one fresh worker. Prefer many thin slices; reshaping that makes
+        the change easy comes first.
+      - **Type**: AFK (an agent builds and verifies it) or HITL (needs the operator: a decision
+        or a check only a human can do). HITL verticals go last.
+      - **Tier**: easy | medium | hard (the broodmother:openspec-propose skill). Medium is the
+        default. Same value in the table and the section.
+      - **Verified with**: the tests or checks; "needs human" makes it HITL.
+      - **Blocked by**: a vertical this one builds on or that changes the same code; nothing else.
+      - **Issue**: the GitHub sub-issue, written in after approval (TBD until then).
+      - **Acceptance**: `- [ ]` outcomes numbered `<n>.<m>`, ticked only by the change
+        orchestrator when the vertical is complete.
+      - Each heading carries a stable anchor, `## <n>. <name> <a id="v<n>-<kebab-name>"></a>`,
+        never changed: sub-issues point at it.
+
+      Walk the breakdown through with the operator. Their agreement to it is not plan approval.
+    requires:
+      - specs
+      - design
+
+apply:
+  requires: [verticals]
+  tracks: verticals.md
+  instruction: |
+    Do not implement from this instruction. Implementation needs the plan approval recorded in
+    design.md; then follow the broodmother:spec-execution skill.
