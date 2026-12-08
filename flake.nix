@@ -18,9 +18,14 @@
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
           packages = [
-            pkgs.bun
+            pkgs.cargo
+            pkgs.rustc
+            pkgs.clippy
+            pkgs.rustfmt
+            pkgs.rust-analyzer
             pkgs.git
           ];
+          RUST_SRC_PATH = pkgs.rustPlatform.rustLibSrc;
         };
       });
     };
