@@ -54,11 +54,11 @@ error turned into stderr and an exit code, limits raised, output cut to the budg
 
 **Acceptance:**
 
-- [ ] 2.1 Every scenario of the `shell` spec has a passing test
-- [ ] 2.2 No bashkit type appears in the port, in the host-command trait, or outside the adapter module; `git` is off
-- [ ] 2.3 Both `.git` forms (directory, file) are read-only from the shell, and design.md records the mechanism used for the file
-- [ ] 2.4 A host command registered through the port runs in pipes and `&&`, and a failing one gives an exit code, not a lost call
-- [ ] 2.5 The checks pass
+- [x] 2.1 Every scenario of the `shell` spec has a passing test
+- [x] 2.2 No bashkit type appears in the port, in the host-command trait, or outside the adapter module; `git` is off
+- [x] 2.3 Both `.git` forms (directory, file) are read-only from the shell, and design.md records the mechanism used for the file
+- [x] 2.4 A host command registered through the port runs in pipes and `&&`, and a failing one gives an exit code, not a lost call
+- [x] 2.5 The checks pass
 
 ## 3. Model port, OpenAI adapter and fake <a id="v3-model-port-openai-adapter-and-fake"></a>
 
