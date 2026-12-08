@@ -1,0 +1,356 @@
+//! The bashkit adapter: the only module that names a bashkit type.
+//!
+//! The virtual file system of a run:
+//! - `/work` is the project directory, read-write, and the starting directory.
+//!   It is a bashkit `RealFs`, which keeps `..` and symlinks inside the
+//!   project; [`GitGuardFs`] on top refuses every change to `/work/.git`,
+//!   for a `.git` directory and a `.git` file alike.
+//! - `/task/brief.md` is the brief, in a read-only in-memory file system.
+//! - Everything else is bashkit's in-memory default.
+//!
+//! The mounts are added to the built interpreter's outermost mount table, not
+//! through the builder's `mount_*` methods: the builder puts its text files in
+//! an in-memory overlay above the real mounts, which would keep every write to
+//! `/work` in memory.
+
+use std::io::{Error as IoError, ErrorKind};
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use bashkit::{
+    Bash, Builtin, BuiltinContext, ControlFlow, DirEntry, DirListing, ExecResult, ExecutionLimits,
+    FileSystem, FileSystemExt, FsLimits, FsUsage, InMemoryFs, LimitExceeded, Metadata, PosixFs,
+    ReadCharge, ReadOnlyFs, RealFs, RealFsMode, SearchCapable, SessionLimits, VfsSnapshot,
+    WalkOptions, time::SystemTime,
+};
+
+use super::{
+    CommandResult, HostCommand, HostCommandOutput, Shell, ShellSettings, ShellSetupError,
+    cut_to_budget,
+};
+
+const WORK: &str = "/work";
+const TASK: &str = "/task";
+const BRIEF_FILE: &str = "/brief.md";
+
+/// Per-command limits on commands and loop iterations.
+const MAX_COMMANDS: usize = 1_000_000;
+const MAX_LOOP_ITERATIONS: usize = 1_000_000;
+
+/// The exit code of a command that ran out of time, as with `timeout(1)`.
+const TIMEOUT_EXIT_CODE: i32 = 124;
+
+/// A [`Shell`] over bashkit, a virtual bash running in-process.
+pub struct BashkitShell {
+    bash: Bash,
+    output_budget: usize,
+}
+
+impl BashkitShell {
+    /// Set up a shell for one run: mounts, the brief, limits, host commands.
+    pub async fn new(settings: ShellSettings) -> Result<Self, ShellSetupError> {
+        let setup_error = |e: std::io::Error| ShellSetupError::ProjectDir {
+            path: settings.project_dir.clone(),
+            message: e.to_string(),
+        };
+        let root = std::fs::canonicalize(&settings.project_dir).map_err(setup_error)?;
+        let project = RealFs::open(&root, RealFsMode::ReadWrite)
+            .await
+            .map_err(setup_error)?;
+        let work: Arc<dyn FileSystem> = Arc::new(GitGuardFs {
+            inner: Arc::new(PosixFs::new(project)),
+            root,
+        });
+
+        let brief = InMemoryFs::new();
+        brief
+            .write_file(Path::new(BRIEF_FILE), settings.brief.as_bytes())
+            .await
+            .map_err(|e| mount_error(TASK, e))?;
+        brief
+            .chmod(Path::new(BRIEF_FILE), 0o444)
+            .await
+            .map_err(|e| mount_error(TASK, e))?;
+        let task: Arc<dyn FileSystem> = Arc::new(ReadOnlyFs::new(Arc::new(brief)));
+
+        let limits = ExecutionLimits::new()
+            .max_commands(MAX_COMMANDS)
+            .max_loop_iterations(MAX_LOOP_ITERATIONS)
+            .max_total_loop_iterations(MAX_LOOP_ITERATIONS)
+            .timeout(settings.timeout);
+        let mut builder = Bash::builder()
+            .cwd(WORK)
+            .limits(limits)
+            .session_limits(SessionLimits::unlimited());
+        for command in settings.host_commands {
+            let name = command.name().to_owned();
+            builder = builder.builtin(name, Box::new(HostBridge { command }));
+        }
+        let bash = builder.build();
+        bash.mount(WORK, work).map_err(|e| mount_error(WORK, e))?;
+        bash.mount(TASK, task).map_err(|e| mount_error(TASK, e))?;
+
+        Ok(Self {
+            bash,
+            output_budget: settings.output_budget,
+        })
+    }
+}
+
+fn mount_error(path: &str, error: impl std::fmt::Display) -> ShellSetupError {
+    ShellSetupError::Mount {
+        path: path.to_owned(),
+        message: error.to_string(),
+    }
+}
+
+#[async_trait]
+impl Shell for BashkitShell {
+    async fn run(&mut self, command: &str) -> CommandResult {
+        let result = match self.bash.exec(command).await {
+            Ok(result) => CommandResult {
+                stdout: result.stdout.text_lossy().into_owned(),
+                stderr: result.stderr.text_lossy().into_owned(),
+                exit_code: result.exit_code,
+            },
+            Err(error) => {
+                let exit_code = match error {
+                    bashkit::Error::ResourceLimit(LimitExceeded::Timeout(_)) => TIMEOUT_EXIT_CODE,
+                    _ => 1,
+                };
+                CommandResult::error(format!("bash: {error}\n"), exit_code)
+            }
+        };
+        cut_to_budget(result, self.output_budget)
+    }
+}
+
+/// Runs a lakeija [`HostCommand`] as a bashkit builtin. It never returns
+/// `Err`: bashkit would abort the whole script and lose its output.
+struct HostBridge {
+    command: Arc<dyn HostCommand>,
+}
+
+#[async_trait]
+impl Builtin for HostBridge {
+    async fn execute(&self, ctx: BuiltinContext<'_>) -> bashkit::Result<ExecResult> {
+        let stdin = ctx.stdin.map(|data| data.text_lossy());
+        let HostCommandOutput { result, end_script } =
+            self.command.run(ctx.args, stdin.as_deref()).await;
+        Ok(ExecResult {
+            stdout: result.stdout.into(),
+            stderr: result.stderr.into(),
+            exit_code: result.exit_code,
+            control_flow: if end_script {
+                ControlFlow::Exit(result.exit_code)
+            } else {
+                ControlFlow::None
+            },
+            ..Default::default()
+        })
+    }
+}
+
+/// Wraps the project's file system and refuses every change to `.git` at its
+/// root, whether `.git` is a directory or a file (a git worktree's pointer),
+/// or does not exist yet. Reads pass through.
+///
+/// Paths arrive relative to the `/work` mount, normalised. The check is made
+/// twice: on the path as given, and on the host path with its parent
+/// directory resolved, because `RealFs` follows symlinks inside the project
+/// itself, so `ln -s .git g` would otherwise make `g/config` writable.
+struct GitGuardFs {
+    inner: Arc<dyn FileSystem>,
+    /// The project directory on the host, canonical.
+    root: PathBuf,
+}
+
+impl GitGuardFs {
+    fn check(&self, path: &Path) -> bashkit::Result<()> {
+        if starts_with_git(path) || self.resolves_into_git(path) {
+            return Err(
+                IoError::new(ErrorKind::PermissionDenied, "filesystem is read-only").into(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Whether `path`, with the symlinks of its parent resolved on the host,
+    /// lands in the project's `.git`. The last component is not resolved: an
+    /// operation on a link acts on the link, and `RealFs` refuses to write
+    /// through one.
+    fn resolves_into_git(&self, path: &Path) -> bool {
+        let host = self.root.join(path.strip_prefix("/").unwrap_or(path));
+        let (Some(parent), Some(name)) = (host.parent(), host.file_name()) else {
+            return false;
+        };
+        let resolved = canonicalize_existing(parent).join(name);
+        resolved.strip_prefix(&self.root).is_ok_and(starts_with_git)
+    }
+}
+
+/// Whether the first normal component of `path` is `.git`, ignoring case for
+/// case-insensitive host file systems.
+fn starts_with_git(path: &Path) -> bool {
+    path.components()
+        .find_map(|c| match c {
+            Component::Normal(name) => Some(name),
+            _ => None,
+        })
+        .is_some_and(|name| name.eq_ignore_ascii_case(".git"))
+}
+
+/// `path` with its longest existing ancestor canonicalised and the rest kept.
+fn canonicalize_existing(path: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut current = path;
+    loop {
+        if let Ok(canonical) = std::fs::canonicalize(current) {
+            return rest
+                .iter()
+                .rev()
+                .fold(canonical, |acc, part| acc.join(part));
+        }
+        match (current.parent(), current.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_owned());
+                current = parent;
+            }
+            _ => return path.to_owned(),
+        }
+    }
+}
+
+#[async_trait]
+impl FileSystem for GitGuardFs {
+    async fn read_file(&self, path: &Path) -> bashkit::Result<Vec<u8>> {
+        self.inner.read_file(path).await
+    }
+
+    async fn read_file_bounded(
+        &self,
+        path: &Path,
+        charge: ReadCharge<'_>,
+    ) -> bashkit::Result<Vec<u8>> {
+        self.inner.read_file_bounded(path, charge).await
+    }
+
+    async fn write_file(&self, path: &Path, content: &[u8]) -> bashkit::Result<()> {
+        self.check(path)?;
+        self.inner.write_file(path, content).await
+    }
+
+    async fn append_file(&self, path: &Path, content: &[u8]) -> bashkit::Result<()> {
+        self.check(path)?;
+        self.inner.append_file(path, content).await
+    }
+
+    async fn mkdir(&self, path: &Path, recursive: bool) -> bashkit::Result<()> {
+        self.check(path)?;
+        self.inner.mkdir(path, recursive).await
+    }
+
+    async fn remove(&self, path: &Path, recursive: bool) -> bashkit::Result<()> {
+        self.check(path)?;
+        self.inner.remove(path, recursive).await
+    }
+
+    async fn stat(&self, path: &Path) -> bashkit::Result<Metadata> {
+        self.inner.stat(path).await
+    }
+
+    async fn lstat(&self, path: &Path) -> bashkit::Result<Metadata> {
+        self.inner.lstat(path).await
+    }
+
+    async fn read_dir(&self, path: &Path) -> bashkit::Result<Vec<DirEntry>> {
+        self.inner.read_dir(path).await
+    }
+
+    async fn read_dir_limited(
+        &self,
+        path: &Path,
+        max_entries: usize,
+    ) -> bashkit::Result<Vec<DirEntry>> {
+        self.inner.read_dir_limited(path, max_entries).await
+    }
+
+    async fn read_dir_bounded(
+        &self,
+        path: &Path,
+        charge: ReadCharge<'_>,
+    ) -> bashkit::Result<Vec<DirEntry>> {
+        self.inner.read_dir_bounded(path, charge).await
+    }
+
+    async fn exists(&self, path: &Path) -> bashkit::Result<bool> {
+        self.inner.exists(path).await
+    }
+
+    async fn rename(&self, from: &Path, to: &Path) -> bashkit::Result<()> {
+        self.check(from)?;
+        self.check(to)?;
+        self.inner.rename(from, to).await
+    }
+
+    async fn copy(&self, from: &Path, to: &Path) -> bashkit::Result<()> {
+        self.check(to)?;
+        self.inner.copy(from, to).await
+    }
+
+    async fn symlink(&self, target: &Path, link: &Path) -> bashkit::Result<()> {
+        self.check(link)?;
+        self.inner.symlink(target, link).await
+    }
+
+    async fn read_link(&self, path: &Path) -> bashkit::Result<PathBuf> {
+        self.inner.read_link(path).await
+    }
+
+    async fn chmod(&self, path: &Path, mode: u32) -> bashkit::Result<()> {
+        self.check(path)?;
+        self.inner.chmod(path, mode).await
+    }
+
+    async fn set_modified_time(&self, path: &Path, time: SystemTime) -> bashkit::Result<()> {
+        self.check(path)?;
+        self.inner.set_modified_time(path, time).await
+    }
+
+    fn as_search_capable(&self) -> Option<&dyn SearchCapable> {
+        self.inner.as_search_capable()
+    }
+
+    async fn walk(&self, root: &Path, opts: WalkOptions) -> bashkit::Result<Vec<DirListing>> {
+        self.inner.walk(root, opts).await
+    }
+}
+
+#[async_trait]
+impl FileSystemExt for GitGuardFs {
+    fn usage(&self) -> FsUsage {
+        self.inner.usage()
+    }
+
+    async fn mkfifo(&self, path: &Path, mode: u32) -> bashkit::Result<()> {
+        self.check(path)?;
+        self.inner.mkfifo(path, mode).await
+    }
+
+    fn limits(&self) -> FsLimits {
+        self.inner.limits()
+    }
+
+    fn vfs_snapshot(&self) -> Option<VfsSnapshot> {
+        self.inner.vfs_snapshot()
+    }
+
+    fn vfs_restore(&self, _snapshot: &VfsSnapshot) -> bashkit::Result<()> {
+        Err(IoError::new(ErrorKind::Unsupported, "vfs_restore not supported").into())
+    }
+
+    fn backend_kind(&self) -> &'static str {
+        self.inner.backend_kind()
+    }
+}

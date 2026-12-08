@@ -67,9 +67,10 @@ can drift from the dev shell.
 **Shell port.** `lakeija_agent::shell::Shell` - a small trait: `async fn run(&mut self, command:
 &str) -> CommandResult { stdout, stderr, exit_code }`. The adapter `BashkitShell` is the only code
 that names a bashkit type; it takes `ShellSettings { project_dir, brief, timeout, host_commands }`
-where a host command is lakeija's own trait (`name`, `run(args, stdin) -> CommandResult`), turned
-into a bashkit `Builtin` inside the adapter. A host command can also end the script (needed by
-`finish`). Pin `bashkit = "=0.23.0"`, default features plus `realfs`; `git` off.
+where a host command is lakeija's own trait (`name`, `run(args, stdin) -> HostCommandOutput {
+result: CommandResult, end_script }`), turned into a bashkit `Builtin` inside the adapter. A host
+command can also end the script (needed by `finish`). `ShellSettings` also holds the output
+budget, which the adapter applies to every result (`shell::cut_to_budget`). Pin `bashkit = "=0.23.0"`, default features plus `realfs`; `git` off.
 
 **Mounts.** `/work` = the project directory read-write, cwd `/work`. `.git`: read-only mount on
 top (`mount_real_readonly_at(dir/.git, "/work/.git")`) - tested by the spike for a directory. For a
@@ -79,9 +80,26 @@ bashkit cannot do it, wraps the rw mount in a small `FileSystem` that refuses wr
 model-written `.git/config` filter driver would run the next time a person runs git there.
 `/task/brief.md`: `mount_readonly_text` with the brief.
 
+*Taken (vertical 2):* the wrapping `FileSystem`, `GitGuardFs`, for both forms of `.git`; no
+read-only mount. bashkit 0.23.0's `RealFs` opens only directories, so a `.git` file cannot be
+mounted, and a mount would not hold anyway: `RealFs` follows symlinks inside the project itself,
+so `ln -s .git g && echo x >> g/config` reaches the `.git` below a mount through the rw `/work`
+file system. `GitGuardFs` wraps `/work` and refuses every change (write, append, mkdir, remove,
+rename from or to, copy to, symlink, chmod, mtime, mkfifo) whose path starts with `.git`, checked
+on the path as given and again with its parent directory resolved on the host, so links into
+`.git` are refused too; it also stops `rm`, `mv` and re-creation of the `.git` entry itself. The
+refusal is the error bashkit's `ReadOnlyFs` gives ("filesystem is read-only"). Accepted: a race
+between that check and the write by a background job that swaps a symlink in between.
+The mounts are added with `Bash::mount` after `build()`, not with the builder's `mount_*`
+methods: the builder puts its text files (`mount_readonly_text`) in an in-memory overlay above
+the real mounts, so every write to `/work` would stay in memory. `/work` is a `RealFs` opened
+by the adapter on the canonical project path; `/task` is a `ReadOnlyFs` over an `InMemoryFs`
+holding `brief.md`. The builder's sensitive-path refusal (`/home`, `/etc`, ...) does not apply:
+the project directory is the user's choice.
+
 **Error mapping.** `exec()` returning `Err` becomes `CommandResult { stdout: "", stderr: "bash:
 <message>", exit_code: 124 if timeout else 1 }`; the shell stays usable. Host commands never
-return `Err`. The writable-mount warning bashkit prints on the host's stderr is left alone.
+return `Err`. (Without the builder's real mounts bashkit prints no writable-mount warning.)
 
 **Limits.** Session exec calls unlimited; `max_commands` and `max_loop_iterations` 1,000,000;
 per-command timeout 10 minutes (an adapter setting, not user configuration yet). The function
