@@ -8,12 +8,12 @@ README.
 
 | # | Vertical | Issue | Type | Tier | Verified with | Blocked by | Delivers |
 |---|----------|-------|------|------|---------------|------------|----------|
-| 1 | Workspace, checks and CI | TBD | AFK | easy | the checks locally and the CI run on the pushed branch | - | four crates, MIT, CI workflow, check commands in `openspec/config.yaml` |
-| 2 | Shell port and bashkit adapter | TBD | AFK | hard | integration tests on temp projects | 1 | `Shell` port, `BashkitShell`: mounts, read-only `.git`, `/task/brief.md`, state, errors, limits, output budget |
-| 3 | Model port, OpenAI adapter and fake | TBD | AFK | medium | unit tests, wiremock | 1 | `ModelClient`, `OpenAiChat` with tool calls and retries, `ScriptedModel` |
-| 4 | Agent loop and finish | TBD | AFK | medium | loop tests with the fake model and the real shell, incl. the whole-loop test | 2, 3 | `run()` with prompt, bash tool, `finish`, outcomes, turn budget, JSON result |
-| 5 | Env config and CLI | TBD | AFK | medium | unit tests, end-to-end tests of the binary against wiremock | 4 | `lakeija run`, model settings from env, JSON on stdout, exit codes |
-| 6 | README | TBD | AFK | easy | review of the text against the shipped CLI | 5 | what lakeija is and why, its ideas, how to run it |
+| 1 | Workspace, checks and CI | #11 | AFK | easy | the checks locally and the CI run on the pushed branch | - | four crates, MIT, CI workflow, check commands in `openspec/config.yaml` |
+| 2 | Shell port and bashkit adapter | #12 | AFK | hard | integration tests on temp projects | 1 | `Shell` port, `BashkitShell`: mounts, read-only `.git`, `/task/brief.md`, state, errors, limits, output budget |
+| 3 | Model port, OpenAI adapter and fake | #13 | AFK | medium | unit tests, wiremock | 1 | `ModelClient`, `OpenAiChat` with tool calls and retries, `ScriptedModel` |
+| 4 | Agent loop and finish | #14 | AFK | medium | loop tests with the fake model and the real shell, incl. the whole-loop test | 2, 3 | `run()` with prompt, bash tool, `finish`, outcomes, turn budget, JSON result |
+| 5 | Env config and CLI | #15 | AFK | medium | unit tests, end-to-end tests of the binary against wiremock | 4 | `lakeija run`, model settings from env, JSON on stdout, exit codes |
+| 6 | README | #16 | AFK | easy | review of the text against the shipped CLI | 5 | what lakeija is and why, its ideas, how to run it |
 
 ## 1. Workspace, checks and CI <a id="v1-workspace-checks-and-ci"></a>
 
@@ -21,7 +21,7 @@ README.
 - **Tier:** easy - standard Cargo workspace and a CI workflow; the only choice is running CI in the Nix dev shell.
 - **Verified with:** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` in `nix develop`; the CI run on the pushed `change/walking-skeleton` branch
 - **Blocked by:** None
-- **Issue:** TBD
+- **Issue:** #11
 - **Specs:** None (structure and tooling; the specs land in later verticals)
 - **Human step:** None
 
@@ -44,7 +44,7 @@ commands in the `context` of `openspec/config.yaml`.
 - **Tier:** hard - bashkit's mount, limit and error APIs need checking against 0.23.0's source, the read-only `.git` file case is untested, and the host-command bridge must never let a builtin return `Err`.
 - **Verified with:** integration tests in `lakeija-agent` over `tempfile` project directories
 - **Blocked by:** 1
-- **Issue:** TBD
+- **Issue:** #12
 - **Specs:** shell: A shell port; Project mounted at /work; .git is read-only; The brief at /task/brief.md; State persists between commands; Failures become shell errors; Limits sized for an agent; No network and no host processes; Output cut to a budget
 - **Human step:** None
 
@@ -66,7 +66,7 @@ error turned into stderr and an exit code, limits raised, output cut to the budg
 - **Tier:** medium - a known wire format; the choices are the shape of lakeija's own message types and the retry loop.
 - **Verified with:** unit tests and `wiremock` HTTP tests in `lakeija-agent`
 - **Blocked by:** 1
-- **Issue:** TBD
+- **Issue:** #13
 - **Specs:** model-client: A provider-neutral model port; A scripted fake model; OpenAI-style chat completions adapter; Retries on passing failures
 - **Human step:** None
 
@@ -87,7 +87,7 @@ The `ModelClient` port with lakeija's own request, message, tool-call and usage 
 - **Tier:** medium - the loop is straightforward; the care is in `finish` ending the run at the right point and the tool results the model sees.
 - **Verified with:** tests in `lakeija-agent` with `ScriptedModel` and the real `BashkitShell` over a temp project
 - **Blocked by:** 2, 3
-- **Issue:** TBD
+- **Issue:** #14
 - **Specs:** agent-loop: One tool, bash; The system prompt and the brief; finish ends the run; finish misuse and exit; Turn budget; Answers without a tool call; Model errors end the run; Embeddable run with a JSON result
 - **Human step:** None
 
@@ -109,7 +109,7 @@ a `RunResult` that serialises to JSON.
 - **Tier:** medium - wiring, output discipline and exit codes; end-to-end tests need a mock endpoint.
 - **Verified with:** unit tests in `lakeija-config`; end-to-end tests of the `lakeija` binary against `wiremock`
 - **Blocked by:** 4
-- **Issue:** TBD
+- **Issue:** #15
 - **Specs:** config: Model settings from the environment; cli: lakeija run; Result on stdout; Progress on stderr; Exit codes
 - **Human step:** None
 
@@ -130,7 +130,7 @@ ask, 5 budget_exhausted).
 - **Tier:** easy - writing, against code that exists by then.
 - **Verified with:** the change orchestrator checks every command and flag in it against the CLI
 - **Blocked by:** 5
-- **Issue:** TBD
+- **Issue:** #16
 - **Specs:** None (documentation)
 - **Human step:** None
 
