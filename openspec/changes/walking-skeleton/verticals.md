@@ -120,9 +120,9 @@ ask, 5 budget_exhausted).
 
 **Acceptance:**
 
-- [ ] 5.1 Every scenario of the `config` and `cli` specs has a passing test
-- [ ] 5.2 `lakeija-config` tests pass the environment as a map and never set process variables
-- [ ] 5.3 The checks pass
+- [x] 5.1 Every scenario of the `config` and `cli` specs has a passing test
+- [x] 5.2 `lakeija-config` tests pass the environment as a map and never set process variables
+- [x] 5.3 The checks pass
 
 ## 6. README <a id="v6-readme"></a>
 
