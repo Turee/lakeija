@@ -48,12 +48,15 @@ are issues #5-#9.
 **Workspace.** `crates/lakeija-config`, `crates/lakeija-agent`, `crates/lakeija-cli` (binary
 `lakeija`), `crates/lakeija-evals` (`publish = false`, a lib with a doc comment only). Shared
 versions in `[workspace.dependencies]`, `edition = "2024"`, `rust-version = "1.96"` (bashkit's
-floor), `license = "MIT"` in every crate.
+floor), `license = "MIT"` in every crate. `LICENSE` is the MIT text with
+`Copyright (c) 2026 The lakeija authors`.
 
 **Checks and CI.** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D
 warnings`, `cargo test --workspace`. `.github/workflows/ci.yml` runs them on pushes and pull
 requests inside the repository's own dev shell (`nix develop -c ...`, Nix installed by a
-maintained installer action), so CI and local runs use the same toolchain. The commands are
+maintained installer action), so CI and local runs use the same toolchain. The repository is
+public: the workflow sets `permissions: contents: read` at the top and pins every third-party
+action to a release version. The commands are
 written into the `context` of `openspec/config.yaml`, which every agent sees.
 *Alternative:* `dtolnay/rust-toolchain` stable - faster to set up, but a second toolchain that
 can drift from the dev shell.
@@ -104,7 +107,7 @@ hand-written client.
 
 **Loop.** `lakeija_agent::run(brief, &dyn ModelClient, RunSettings { project_dir, max_turns,
 shell }, on_event) -> RunResult { outcome, reason, turns, usage }` (`Serialize`). Events:
-`ModelText`, `Command`, `CommandDone { exit_code }`. Default `max_turns` 200; a turn is one model
+`ModelText`, `Command`, `CommandDone { exit_code }`. Default `max_turns` 1000 (generous: a small local model may work for an hour); a turn is one model
 request. The first user message holds the brief; the system prompt points at `/task/brief.md` too.
 
 **Config.** `lakeija-config::resolve_model(env: &HashMap<String,String>) -> Result<ModelSettings>`
@@ -113,7 +116,8 @@ and slot in before the env.
 
 **CLI.** `clap`, one subcommand `run` with `--dir`, `--brief <file|->` or the brief as trailing
 arguments. stdout carries only the final JSON; stderr carries `$ <command>`, `[exit N]` and the
-model's text. Exit codes: 0 done; 1 ask, failed, budget_exhausted; 2 usage; 3 error.
+model's text. Exit codes, one per outcome: 0 done, 1 failed, 2 usage, 3 error (model failure or missing
+settings), 4 ask, 5 budget_exhausted.
 
 ## Test Seams
 
@@ -137,7 +141,7 @@ model's text. Exit codes: 0 done; 1 ask, failed, budget_exhausted; 2 usage; 3 er
 - [`finish` in `$()` or a pipe ends the run] -> accepted.
 - [Non-streaming requests with long generations can hit proxy timeouts] -> 10-minute request
   timeout; streaming is a later change.
-- [A model that never calls `finish` burns 200 turns] -> turn budget; token and time budgets come
+- [A model that never calls `finish` burns 1000 turns] -> turn budget; token and time budgets come
   with budgets configuration.
 - [CI through Nix is slower to start] -> accepted for one toolchain; cache later if it hurts.
 - [No run against a real model in this change] -> every seam is tested with fakes; a real run is

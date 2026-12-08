@@ -35,7 +35,8 @@ commands in the `context` of `openspec/config.yaml`.
 - [ ] 1.1 The three checks pass in `nix develop`
 - [ ] 1.2 The CI workflow runs the same three checks in the dev shell and is green on the pushed branch
 - [ ] 1.3 `openspec/config.yaml`'s context names the three check commands
-- [ ] 1.4 `LICENSE` holds the MIT licence and every crate declares `license = "MIT"`
+- [ ] 1.4 `LICENSE` holds the MIT licence with `Copyright (c) 2026 The lakeija authors`, and every crate declares `license = "MIT"`
+- [ ] 1.5 The workflow sets `permissions: contents: read` at the top and pins every third-party action to a release version
 
 ## 2. Shell port and bashkit adapter <a id="v2-shell-port-and-bashkit-adapter"></a>
 
@@ -114,7 +115,8 @@ a `RunResult` that serialises to JSON.
 
 `lakeija-config` resolves the model from `LAKEIJA_*`; `lakeija run` builds the OpenAI client from
 it, runs the loop on the project directory with the brief, prints progress on stderr and the JSON
-result on stdout, and exits with the outcome's code.
+result on stdout, and exits with the outcome's code (0 done, 1 failed, 2 usage, 3 error, 4
+ask, 5 budget_exhausted).
 
 **Acceptance:**
 
@@ -135,7 +137,8 @@ result on stdout, and exits with the outcome's code.
 `README.md`: what lakeija is and why (a subagent whose model gets one tool, a virtual bash); its
 ideas (one tool, registered project commands, the `finish` command, virtual files such as
 `/task/brief.md`, text work in-process); how to build and run it (`LAKEIJA_*`, `lakeija run`,
-the JSON result and exit codes); a short note that registered commands will run unsandboxed
+the JSON result and the exit codes 0 done, 1 failed, 2 usage, 3 error, 4 ask, 5
+budget_exhausted); a short note that registered commands will run unsandboxed
 unless the user wraps them (sandbox opt-in, a stub until the config change); the check commands;
 the licence.
 
