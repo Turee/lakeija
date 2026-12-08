@@ -144,6 +144,6 @@ the licence.
 
 **Acceptance:**
 
-- [ ] 6.1 Every command, flag, variable and exit code in the README matches the CLI
-- [ ] 6.2 The README covers what and why, the ideas, how to run, the unsandboxed-commands note, the checks and the licence
-- [ ] 6.3 Written fresh, with nothing taken from private sources (hostnames, keys, measurements)
+- [x] 6.1 Every command, flag, variable and exit code in the README matches the CLI
+- [x] 6.2 The README covers what and why, the ideas, how to run, the unsandboxed-commands note, the checks and the licence
+- [x] 6.3 Written fresh, with nothing taken from private sources (hostnames, keys, measurements)
