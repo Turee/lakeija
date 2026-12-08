@@ -1,0 +1,12 @@
+[package]
+name = "lakeija-cli"
+description = "The lakeija command-line program"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT"
+repository.workspace = true
+
+[[bin]]
+name = "lakeija"
+path = "src/main.rs"

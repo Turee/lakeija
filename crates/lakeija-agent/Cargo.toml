@@ -1,0 +1,11 @@
+[package]
+name = "lakeija-agent"
+description = "The lakeija agent loop: a model, one bash tool over a virtual shell, and finish"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT"
+repository.workspace = true
+
+[dependencies]
+bashkit = "=0.23.0"
