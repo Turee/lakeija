@@ -1,6 +1,6 @@
 ## Purpose
 
-One run of the agent: the model gets a task and one tool, bash, works in the virtual shell until
+One run of the agent: the model gets a brief and one tool, bash, works in the virtual shell until
 it calls `finish`, and the run ends with a typed outcome a parent agent can act on.
 
 ## ADDED Requirements
@@ -21,24 +21,24 @@ and the exit code. Tool calls of one assistant message SHALL run in order.
 - **WHEN** the model calls a tool other than `bash`, or `bash` without a valid `command`
 - **THEN** the tool result tells the model what was wrong and the run goes on
 
-### Requirement: The system prompt
+### Requirement: The system prompt and the brief
 
 The loop SHALL start each run with a system prompt that tells the model: it works through one
-tool, a virtual bash, on the project at `/work`; there is no network and no host process; `.git`
-is read-only and git writes are not allowed; and it ends the run with
-`finish <done|failed|blocked|ask> <reason>`. The task SHALL follow as the first user message.
+tool, a virtual bash, on the project at `/work`; its brief is in `/task/brief.md`; there is no
+network and no host process; `.git` is read-only and git writes are not allowed; and it ends the
+run with `finish <done|ask|failed> <reason>`. The first user message SHALL hold the brief.
 
-#### Scenario: Prompt content
+#### Scenario: First request
 
-- **WHEN** a run starts with the task `fix the typo`
-- **THEN** the first request holds the system prompt naming `/work` and `finish`, then a user message `fix the typo`
+- **WHEN** a run starts with the brief `fix the typo`
+- **THEN** the first request holds the system prompt naming `/work`, `/task/brief.md` and `finish`, then a user message containing `fix the typo`
 
 ### Requirement: finish ends the run
 
-The shell SHALL provide a `finish` command taking an outcome (`done`, `failed`, `blocked` or
-`ask`) and a reason (the remaining arguments). After the command that called it completes, the
-run SHALL end with that outcome and reason, with no further model request. The output printed
-before `finish` SHALL be kept in the run's transcript.
+The shell SHALL provide a `finish` command taking an outcome (`done`, `ask` or `failed`) and a
+reason (the remaining arguments). After the command that called it completes, the run SHALL end
+with that outcome and reason, with no further model request. The output printed before `finish`
+SHALL be kept in the run's transcript.
 
 #### Scenario: Done
 
@@ -70,7 +70,8 @@ standard command; `exit` keeps its bash meaning.
 ### Requirement: Turn budget
 
 The loop SHALL end the run with outcome `budget_exhausted` when the number of model requests
-reaches the turn budget (default 200, configurable per run), with a reason naming the budget.
+reaches the turn budget (default 200, a run setting of the library), with a reason naming the
+budget. Only the harness sets this outcome.
 
 #### Scenario: Out of turns
 
@@ -90,22 +91,24 @@ the budget.
 
 ### Requirement: Model errors end the run
 
-When the model port returns an error after its retries, the run SHALL end with outcome `error`
-and the error's message as the reason.
+When the model port returns an error, the run SHALL end with outcome `error` and the error's
+message as the reason. Only the harness sets this outcome.
 
 #### Scenario: Endpoint down
 
-- **WHEN** the model port fails with a connection error on every retry
+- **WHEN** the model port fails
 - **THEN** the run ends with outcome `error` and a reason naming the failure
 
-### Requirement: Embeddable run API
+### Requirement: Embeddable run with a JSON result
 
-The agent library SHALL expose a run function that takes the task, the model port, the project
-directory and the run settings, and returns the outcome, reason, number of turns and token usage.
-It SHALL report progress (each command, its exit code, the model's text) through a callback the
-host provides, so the library itself prints nothing.
+The agent library SHALL expose a run function that takes the brief, the model port, the project
+directory and the run settings, and returns a result with the outcome, reason, number of turns
+and token usage that serialises to JSON (`{"outcome","reason","turns","usage"}`). It SHALL report
+progress (each command, its exit code, the model's text) through a callback the host provides,
+and print nothing itself.
 
-#### Scenario: A host embeds the library
+#### Scenario: The whole loop with the fake model
 
-- **WHEN** a Rust program calls the run function with a scripted model that finishes at once
-- **THEN** it gets back outcome `done`, 1 turn, and the progress callback saw the `finish` command
+- **WHEN** a test runs the loop over a temp project with the fake model scripted to `cat /task/brief.md`, then edit a file through `bash`, then `finish done edited`
+- **THEN** the file on disk has the edit, the fake saw the brief's text in the first tool result
+- **AND** the result's JSON is `{"outcome":"done","reason":"edited","turns":3,...}`

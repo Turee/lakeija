@@ -1,35 +1,40 @@
 ## Purpose
 
-The `lakeija` command: runs the agent on the current project for a person or a parent agent,
-with a machine-readable result on stdout and progress on stderr.
+The `lakeija` command: runs the agent on a project for a person or a parent agent, with the typed
+outcome as JSON on stdout and progress on stderr.
 
 ## ADDED Requirements
 
 ### Requirement: lakeija run
 
-`lakeija run <task>` SHALL run the agent loop on the current directory (or `--dir <path>`) with
-the task given as arguments, or read from stdin when the task is `-`. `--model <name>` SHALL
-choose the configured model and `--max-turns <n>` SHALL set the turn budget.
+`lakeija run` SHALL run the agent loop on the project directory given by `--dir <path>` (the
+current directory when omitted) with the brief given as `--brief <file>`, read from stdin with
+`--brief -`, or given as the remaining arguments.
 
 #### Scenario: A task end to end
 
-- **WHEN** a scripted OpenAI-style endpoint first asks for `bash` with `echo hi > x.txt` and then `finish done wrote x.txt`, and `lakeija run "write x.txt"` runs in a project directory
+- **WHEN** a scripted OpenAI-style endpoint first asks for `bash` with `echo hi > x.txt` and then `finish done wrote x.txt`, and `lakeija run --dir <project> write x.txt` runs with `LAKEIJA_BASE_URL` pointing at it
 - **THEN** `x.txt` exists in the project with `hi`, and the command exits 0
 
-#### Scenario: Task from stdin
+#### Scenario: Brief from stdin
 
-- **WHEN** `echo "write x.txt" | lakeija run -` runs
-- **THEN** the first user message sent to the model is `write x.txt`
+- **WHEN** `echo "write x.txt" | lakeija run --brief -` runs
+- **THEN** the first user message sent to the model contains `write x.txt`
+
+#### Scenario: No brief
+
+- **WHEN** `lakeija run` gets no brief
+- **THEN** it exits 2 with a usage message
 
 ### Requirement: Result on stdout
 
-When the run ends, the CLI SHALL print exactly one JSON object on stdout with `outcome`,
-`reason`, `turns` and `usage` (input and output tokens), and nothing else on stdout.
+When the run ends, the CLI SHALL print exactly one JSON object on stdout - the run result with
+`outcome`, `reason`, `turns` and `usage` - and nothing else on stdout.
 
 #### Scenario: Result shape
 
-- **WHEN** a run ends with `finish blocked need credentials`
-- **THEN** stdout is one JSON object with `"outcome":"blocked"` and `"reason":"need credentials"`
+- **WHEN** a run ends with `finish failed tests do not compile`
+- **THEN** stdout is one JSON object with `"outcome":"failed"` and `"reason":"tests do not compile"`
 
 ### Requirement: Progress on stderr
 
@@ -43,25 +48,16 @@ exit code, and the model's text.
 
 ### Requirement: Exit codes
 
-The CLI SHALL exit 0 for outcome `done`; 1 for `failed`, `blocked`, `ask` and
-`budget_exhausted`; 2 for a usage error; and 3 for outcome `error` or a configuration error.
-A configuration error SHALL still print a JSON result with outcome `error` on stdout.
+The CLI SHALL exit 0 for outcome `done`; 1 for `ask`, `failed` and `budget_exhausted`; 2 for a
+usage error; and 3 for outcome `error` or missing model settings. Missing model settings SHALL
+still print a JSON result with outcome `error` on stdout.
 
-#### Scenario: Not done
+#### Scenario: Asking
 
 - **WHEN** a run ends with `finish ask which branch?`
 - **THEN** the command exits 1 and stdout has `"outcome":"ask"`
 
 #### Scenario: Not configured
 
-- **WHEN** no model is configured
-- **THEN** the command exits 3, stdout has `"outcome":"error"`, and stderr says how to configure a model
-
-### Requirement: lakeija config schema
-
-`lakeija config schema` SHALL print the JSON Schema of `config.json` on stdout.
-
-#### Scenario: Print the schema
-
-- **WHEN** `lakeija config schema` runs
-- **THEN** stdout is a JSON Schema document and the command exits 0
+- **WHEN** `LAKEIJA_BASE_URL` is unset
+- **THEN** the command exits 3, stdout has `"outcome":"error"`, and stderr names the missing variable

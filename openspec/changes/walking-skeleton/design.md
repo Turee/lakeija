@@ -1,138 +1,144 @@
 ## Approval
 
-- **Plan approval:** Pending <!-- operator, YYYY-MM-DD, their words or the hawkeye item -->
+- **Plan approval:** Pending <!-- reviewer, YYYY-MM-DD, their words -->
 - **Reviewed commit:** <!-- sha of the commit with proposal, specs, design and verticals -->
 
 <!-- Never infer approval from this file existing. After a change to behaviour, scope,
-     acceptance, blockers or a tier, append a new approval below the old one. -->
+     acceptance, blockers or a tier, append a new approval below the old one. In this project the
+     project orchestrator reviews and approves plans in the operator's place (operator, 2026-12-09). -->
 
 ## Context
 
 lakeija is a small coding agent meant to run as a subagent. Its model gets one tool, `bash`, and
-that bash is bashkit, a virtual shell written in Rust, running in-process. The repository holds
-only the Nix dev shell (Rust 1.99.1) and the OpenSpec setup.
+that bash is bashkit, a virtual shell written in Rust, running in-process: only what the host
+registers can run. The repository holds only the Nix dev shell (Rust 1.99.1) and the OpenSpec
+setup.
 
-Settled by the operator on 2026-12-09 (memory): Rust on bashkit pinned exactly behind a thin
-adapter; a hand-written OpenAI-style client behind a port; four crates (`lakeija-config`,
-`lakeija-agent`, `lakeija-cli`, `lakeija-evals`); JSON config with a generated schema, models and
-keys in `~/.config/lakeija/config.json`, `lakeija.json` in the project for registered commands
-and budgets, env over both; real git later, with `.git` mounted read-only; sessions under
-`~/.local/state/lakeija/sessions/<id>/`; generous budgets; MIT; no shadowing of bash builtins, so
-the run ends with `finish`, not `exit`; `ask` is the outcome a subagent uses to ask its parent.
+Settled by the operator (2026-12-09): Rust on bashkit pinned exactly behind a thin adapter; a
+hand-written OpenAI-style client behind a port; four crates (`lakeija-config`, `lakeija-agent`,
+`lakeija-cli`, `lakeija-evals`); no shadowing of bash builtins, so the run ends with `finish`,
+not `exit`; `ask` is the outcome a subagent uses to ask its parent; generous budgets; MIT. The
+repository is public: everything here is written fresh.
 
-The bashkit spike (task `bashkit-spike`, bashkit 0.23.0) is the source for every bashkit fact
-below. Its known bugs are issues #5-#9 and stay out of this change.
+The bashkit facts below come from the project's bashkit spike (bashkit 0.23.0). Its known bugs
+are issues #5-#9.
 
 ## Goals / Non-Goals
 
 **Goals:**
 
-- `lakeija run "<task>"` against any OpenAI-style endpoint edits the real project through the
-  virtual shell and ends with a typed outcome on stdout.
-- The crate and module boundaries later changes plug into: the model port, the shell adapter, the
-  host-command registration, the run API with a progress callback.
-- Checks a worker runs before each commit: `cargo fmt --check`, `cargo clippy --all-targets -- -D
-  warnings`, `cargo test` (in `nix develop`).
+- `lakeija run --dir <project> <brief>` against an OpenAI-style endpoint edits the real project
+  through the virtual shell and prints a typed outcome as JSON.
+- The seams later changes plug into: the shell port, host-command registration, the model port,
+  the run function with its progress callback, `lakeija-config`.
+- Checks green locally and in CI on every vertical.
 
 **Non-Goals:**
 
-- `lakeija.json` (registered commands, project budgets), sessions and resume, streaming,
-  Anthropic-style API, host `git`, `apply-patch`, `/task` virtual files, `lakeija-evals`,
-  static/musl release builds, CI.
-- Fixing or working around bashkit issues #5-#9 beyond the general error mapping below.
-- Prompt quality. The prompt is the minimum that lets a model finish a task; evals tune it later.
+- JSON config files and schema, registered project commands, budgets configuration,
+  `apply-patch`, git, sessions and resume, the parent protocol beyond the JSON outcome, an event
+  stream, evals (`lakeija-evals` is a stub), streaming, Anthropic-style API, release builds.
+- bashkit issues #6 (`rm -f` on read-only exits 0), #7 (`http` exits 0 without network), #8
+  (overlay seeds), and recovering the output lost in #9. #5 (`tee` onto a read-only file) and the
+  lost call of #9 are covered by the error mapping: the model gets an error and an exit code.
+- Prompt quality: the prompt is the minimum that lets a model finish a task; evals tune it later.
 
 ## Decisions
 
-**Workspace layout.** `crates/lakeija-config`, `crates/lakeija-agent`, `crates/lakeija-cli`
-(binary `lakeija`); shared versions in `[workspace.dependencies]`, `edition = "2024"`,
-`rust-version = "1.96"` (bashkit's floor). `lakeija-evals` is not created as an empty crate; it
-comes with evals. *Alternative:* all four crates now - an empty crate is noise to maintain.
+**Workspace.** `crates/lakeija-config`, `crates/lakeija-agent`, `crates/lakeija-cli` (binary
+`lakeija`), `crates/lakeija-evals` (`publish = false`, a lib with a doc comment only). Shared
+versions in `[workspace.dependencies]`, `edition = "2024"`, `rust-version = "1.96"` (bashkit's
+floor), `license = "MIT"` in every crate.
 
-**bashkit stays inside one module.** `lakeija-agent::shell` is the only code that names a
-bashkit type. It exposes `Shell::new(project_dir, ShellSettings)`, `Shell::run(command) ->
-CommandResult { stdout, stderr, exit_code }`, and a way to register host commands (used by
-`finish` now, by `git` and `apply-patch` later). Pin `bashkit = "=0.23.0"`, default features plus
-`realfs`; `git` off. No `Shell` trait yet: bashkit is in-process and fast, so tests use the real
-shell over a temp directory. *Alternative:* a trait now - nothing needs a second implementation.
+**Checks and CI.** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D
+warnings`, `cargo test --workspace`. `.github/workflows/ci.yml` runs them on pushes and pull
+requests inside the repository's own dev shell (`nix develop -c ...`, Nix installed by a
+maintained installer action), so CI and local runs use the same toolchain. The commands are
+written into the `context` of `openspec/config.yaml`, which every agent sees.
+*Alternative:* `dtolnay/rust-toolchain` stable - faster to set up, but a second toolchain that
+can drift from the dev shell.
 
-**Mounts.** `mount_real_readwrite_at(dir, "/work")`, cwd `/work`, then
-`mount_real_readonly_at(dir/.git, "/work/.git")` when `.git` exists. The spike tested the
-directory case; whether a read-only mount works on a single file (the `.git` file of a git
-worktree, as in broodmother's own worktrees) is not known - the worker finds out, and if bashkit
-cannot mount a file, wraps the rw mount in a small `FileSystem` that refuses writes to `/work/.git`.
-Why it matters now, before host git exists: a model-written `.git/config` filter driver runs the
-next time the *operator* runs git in that directory.
+**Shell port.** `lakeija_agent::shell::Shell` - a small trait: `async fn run(&mut self, command:
+&str) -> CommandResult { stdout, stderr, exit_code }`. The adapter `BashkitShell` is the only code
+that names a bashkit type; it takes `ShellSettings { project_dir, brief, timeout, host_commands }`
+where a host command is lakeija's own trait (`name`, `run(args, stdin) -> CommandResult`), turned
+into a bashkit `Builtin` inside the adapter. A host command can also end the script (needed by
+`finish`). Pin `bashkit = "=0.23.0"`, default features plus `realfs`; `git` off.
+
+**Mounts.** `/work` = the project directory read-write, cwd `/work`. `.git`: read-only mount on
+top (`mount_real_readonly_at(dir/.git, "/work/.git")`) - tested by the spike for a directory. For a
+`.git` *file* (a git worktree) a read-only file mount is untested; the worker checks, and if
+bashkit cannot do it, wraps the rw mount in a small `FileSystem` that refuses writes to
+`/work/.git`, and records which it took in this section. Why it matters before git exists: a
+model-written `.git/config` filter driver would run the next time a person runs git there.
+`/task/brief.md`: `mount_readonly_text` with the brief.
 
 **Error mapping.** `exec()` returning `Err` becomes `CommandResult { stdout: "", stderr: "bash:
-<message>", exit_code: 124 if timeout else 1 }`. The output printed before the error is lost in
-this change (accepted, issue #9). Host commands never return `Err`; they turn failures into
-stderr and an exit code. The writable-mount warning bashkit prints on the host's stderr is left
-alone (stderr is the progress stream anyway).
+<message>", exit_code: 124 if timeout else 1 }`; the shell stays usable. Host commands never
+return `Err`. The writable-mount warning bashkit prints on the host's stderr is left alone.
 
-**Limits.** `SessionLimits` unlimited exec calls; `max_commands` and `max_loop_iterations`
-1,000,000; per-command timeout 10 minutes by default (`ShellSettings`); bashkit's own output cap
-left at its default, lakeija's output budget (30,000 bytes, head 40% / tail 60%, marker `[...
-N bytes cut ...]`) applied on the combined text sent to the model. The function depth cap of 16
-is accepted.
+**Limits.** Session exec calls unlimited; `max_commands` and `max_loop_iterations` 1,000,000;
+per-command timeout 10 minutes (an adapter setting, not user configuration yet). The function
+depth cap of 16 is accepted. Output budget 30,000 bytes on the combined text sent to the model:
+head 40%, tail 60%, marker `[... N bytes cut ...]`.
 
 **Tool result text.** stdout, then `[stderr]` and stderr when not empty, then `[exit N]` on its
-own line. One plain-text format the model reads easily; no JSON in the tool result.
+own line. Plain text the model reads easily.
 
-**finish.** A host command registered as `finish` that validates `<done|failed|blocked|ask>
-<reason...>`, stores the outcome in a slot the loop owns, and returns `ControlFlow::Exit(0)` so
-the rest of the script does not run (spike: output before it is kept). The loop checks the slot
-after every command; when set, the run ends after the current command and the remaining tool
-calls of that message are not run. A `finish` in a pipeline stage or `$()` is still recorded (as
-the spike saw) and ends the run - accepted: the model's intent is clear.
+**finish.** A host command `finish <done|ask|failed> <reason...>` that stores the outcome in a
+slot the loop owns and ends the script (bashkit `ControlFlow::Exit(0)`; the spike showed output
+before it is kept and the rest of the script does not run). The loop checks the slot after every
+command; when set, the run ends and the remaining tool calls of that message are not run. A
+`finish` in a pipeline stage or `$()` is still recorded and ends the run - accepted.
 
-**Model port.** In `lakeija-agent::model`: `trait ModelClient { async fn complete(&self,
-request: &ModelRequest) -> Result<ModelReply, ModelError> }` with lakeija's own message, tool
-and usage types. Adapter `lakeija-agent::model::openai::OpenAiChat` (reqwest + rustls,
-non-streaming, request timeout 10 minutes). Retries in the adapter: 429/5xx/connect errors, 3
-retries, 1 s / 4 s / 16 s or `Retry-After`. *Alternatives:* `async-openai` or `rig` - 0.x crates
-with heavy churn, and the operator chose a hand-written client.
+**Outcomes.** `done | ask | failed` from the model, `budget_exhausted | error` from the harness,
+serialised in snake_case.
 
-**Loop.** `lakeija_agent::run(task, &dyn ModelClient, RunSettings { project_dir, max_turns,
-shell }, on_event) -> RunResult { outcome, reason, turns, usage }`. `Outcome` is `Done | Failed |
-Blocked | Ask | BudgetExhausted | Error`. Events: `ModelText`, `Command { command }`,
-`CommandResult { exit_code, .. }`. Default `max_turns` 200. A turn is one model request.
+**Model port.** `lakeija_agent::model::ModelClient` - `async fn complete(&self, &ModelRequest)
+-> Result<ModelReply, ModelError>` over lakeija's own message, tool-call and usage types.
+Adapters: `model::openai::OpenAiChat` (reqwest + rustls, non-streaming, request timeout 10
+minutes, retries on 429/5xx/connect: 3 retries, 1 s / 4 s / 16 s or `Retry-After`, delays
+injectable for tests) and `model::fake::ScriptedModel` (public, so hosts and later evals can use
+it). *Alternative:* `async-openai` or `rig` - 0.x crates with heavy churn; the operator chose a
+hand-written client.
 
-**Config.** `lakeija-config` owns serde types with `deny_unknown_fields` and `schemars`
-derives, `load(path)`, and `resolve(file, env, cli_choice) -> ResolvedModel { base_url, model,
-api_key }`. Env is passed in as a map, so tests never touch the process environment.
-`lakeija.json` is not read yet.
+**Loop.** `lakeija_agent::run(brief, &dyn ModelClient, RunSettings { project_dir, max_turns,
+shell }, on_event) -> RunResult { outcome, reason, turns, usage }` (`Serialize`). Events:
+`ModelText`, `Command`, `CommandDone { exit_code }`. Default `max_turns` 200; a turn is one model
+request. The first user message holds the brief; the system prompt points at `/task/brief.md` too.
 
-**CLI.** `clap` with `run` and `config schema`. stdout carries only the final JSON
-(`{"outcome","reason","turns","usage":{"input_tokens","output_tokens"}}`); progress goes to
-stderr as `$ <command>` and `[exit N]` lines and the model's text. Exit codes: 0 done; 1 failed,
-blocked, ask, budget_exhausted; 2 usage (clap's default); 3 error or config error.
+**Config.** `lakeija-config::resolve_model(env: &HashMap<String,String>) -> Result<ModelSettings>`
+reading `LAKEIJA_BASE_URL`, `LAKEIJA_MODEL`, `LAKEIJA_API_KEY`. The JSON config files come later
+and slot in before the env.
+
+**CLI.** `clap`, one subcommand `run` with `--dir`, `--brief <file|->` or the brief as trailing
+arguments. stdout carries only the final JSON; stderr carries `$ <command>`, `[exit N]` and the
+model's text. Exit codes: 0 done; 1 ask, failed, budget_exhausted; 2 usage; 3 error.
 
 ## Test Seams
 
-1. **Shell adapter** - `Shell` over a `tempfile` project directory: real bashkit, real files.
-   Covers mounts, `.git`, state, error mapping, limits, output budget.
-2. **Model port** - `ModelClient` implemented by a scripted fake (a queue of replies, recording
-   requests). Drives the loop tests in `lakeija-agent`.
-3. **OpenAI adapter over HTTP** - `wiremock` serving canned chat-completions replies on
-   localhost: request shape, tool-call parsing, retries, errors.
-4. **Config** - `load`/`resolve` with temp files and an env map.
-5. **CLI end to end** - the built `lakeija` binary (`assert_cmd`-style, via
-   `CARGO_BIN_EXE_lakeija`) with `XDG_CONFIG_HOME` pointing at a temp config whose model URL is a
-   `wiremock` server; asserts stdout JSON, exit code, files in the temp project.
-6. **A real model** - the operator, by hand (vertical 6).
+1. **Shell port over a temp project** - `BashkitShell` on a `tempfile` directory: real bashkit,
+   real files. Covers every `shell` scenario.
+2. **Model port** - `ScriptedModel` drives the loop tests in `lakeija-agent`, together with the
+   real `BashkitShell` over a temp project. The whole-loop acceptance test lives here: brief read
+   from `/task/brief.md`, a file edited through `bash`, `finish done`, the result's JSON asserted.
+3. **OpenAI adapter over HTTP** - `wiremock` on localhost: request shape, tool-call parsing,
+   retries, errors.
+4. **Config** - `resolve_model` with a hand-built env map.
+5. **CLI end to end** - the built `lakeija` binary (`CARGO_BIN_EXE_lakeija`) with
+   `LAKEIJA_BASE_URL` pointing at a `wiremock` server: stdout JSON, exit code, files in the temp
+   project, progress on stderr.
 
 ## Risks / Trade-offs
 
-- [bashkit 0.x churn, one maintainer] -> exact pin, every bashkit type inside `shell`, and the
-  shell tests double as the regression suite for an upgrade.
-- [Output lost when an exec fails] -> accepted for now; the model sees which limit hit. Issue #9
-  covers recovering it (bashkit's streaming callback).
+- [bashkit 0.x churn, one maintainer] -> exact pin, every bashkit type inside one adapter behind
+  the shell port, and the shell tests double as the regression suite for an upgrade.
+- [Output lost when an exec fails] -> accepted; the model still sees which limit hit. #9.
 - [`finish` in `$()` or a pipe ends the run] -> accepted.
-- [No partial-output streaming to the parent] -> progress on stderr is enough for a person;
-  structured events come with sessions.
 - [Non-streaming requests with long generations can hit proxy timeouts] -> 10-minute request
   timeout; streaming is a later change.
-- [A model that never calls `finish` burns 200 turns] -> the turn budget is a flag; tokens and
-  wall-time budgets come with `lakeija.json`.
-- [The bashkit writable-mount warning on stderr] -> left as is.
+- [A model that never calls `finish` burns 200 turns] -> turn budget; token and time budgets come
+  with budgets configuration.
+- [CI through Nix is slower to start] -> accepted for one toolchain; cache later if it hurts.
+- [No run against a real model in this change] -> every seam is tested with fakes; a real run is
+  the first thing the evals change does. Anyone can try it with the README's example.
