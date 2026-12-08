@@ -1,0 +1,13 @@
+schema: verticals-workflow
+
+# Shown to agents when they write artifacts: constraints for the author, never content for
+# the files. Replace with this project's stack, layout, conventions and check commands.
+context: |
+  Changes follow the broodmother:change-workflow skill: plan, the operator approves, a worker
+  per vertical, a pull request the operator merges, archive on the default branch.
+  CLAUDE.md holds the project's conventions and the commands of its checks.
+
+# Per-artifact rules (optional):
+# rules:
+#   proposal:
+#     - Keep proposals under 500 words
