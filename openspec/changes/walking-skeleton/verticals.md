@@ -32,11 +32,11 @@ commands in the `context` of `openspec/config.yaml`.
 
 **Acceptance:**
 
-- [ ] 1.1 The three checks pass in `nix develop`
-- [ ] 1.2 The CI workflow runs the same three checks in the dev shell and is green on the pushed branch
-- [ ] 1.3 `openspec/config.yaml`'s context names the three check commands
-- [ ] 1.4 `LICENSE` holds the MIT licence with `Copyright (c) 2026 The lakeija authors`, and every crate declares `license = "MIT"`
-- [ ] 1.5 The workflow sets `permissions: contents: read` at the top and pins every third-party action to a release version
+- [x] 1.1 The three checks pass in `nix develop`
+- [x] 1.2 The CI workflow runs the same three checks in the dev shell and is green on the pushed branch
+- [x] 1.3 `openspec/config.yaml`'s context names the three check commands
+- [x] 1.4 `LICENSE` holds the MIT licence with `Copyright (c) 2026 The lakeija authors`, and every crate declares `license = "MIT"`
+- [x] 1.5 The workflow sets `permissions: contents: read` at the top and pins every third-party action to a release version
 
 ## 2. Shell port and bashkit adapter <a id="v2-shell-port-and-bashkit-adapter"></a>
 
