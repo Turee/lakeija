@@ -48,14 +48,20 @@ exit code, and the model's text.
 
 ### Requirement: Exit codes
 
-The CLI SHALL exit 0 for outcome `done`; 1 for `ask`, `failed` and `budget_exhausted`; 2 for a
-usage error; and 3 for outcome `error` or missing model settings. Missing model settings SHALL
+The CLI SHALL exit with one code per outcome, so a shell parent can branch without parsing the
+JSON: 0 for `done`, 1 for `failed`, 2 for a usage error, 3 for `error` (a model failure or
+missing model settings), 4 for `ask` and 5 for `budget_exhausted`. Missing model settings SHALL
 still print a JSON result with outcome `error` on stdout.
 
 #### Scenario: Asking
 
 - **WHEN** a run ends with `finish ask which branch?`
-- **THEN** the command exits 1 and stdout has `"outcome":"ask"`
+- **THEN** the command exits 4 and stdout has `"outcome":"ask"`
+
+#### Scenario: Failed and out of turns
+
+- **WHEN** one run ends with `finish failed cannot build` and another exhausts its turn budget
+- **THEN** the first exits 1 and the second exits 5
 
 #### Scenario: Not configured
 

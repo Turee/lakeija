@@ -70,7 +70,7 @@ standard command; `exit` keeps its bash meaning.
 ### Requirement: Turn budget
 
 The loop SHALL end the run with outcome `budget_exhausted` when the number of model requests
-reaches the turn budget (default 200, a run setting of the library), with a reason naming the
+reaches the turn budget (default 1000, a run setting of the library), with a reason naming the
 budget. Only the harness sets this outcome.
 
 #### Scenario: Out of turns
