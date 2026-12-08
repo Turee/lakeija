@@ -1,8 +1,18 @@
 //! The lakeija agent: one run of a model that works through a virtual bash.
 //!
+//! A host calls [`run`] with a brief, a model and [`RunSettings`], and gets a
+//! [`RunResult`] back. The library prints nothing: progress reaches the host
+//! as [`Event`]s.
+//!
 //! The model gets one tool, `bash`, and that bash is [`shell::Shell`]: a
 //! virtual shell over the project directory, in-process. The model itself is
 //! reached through [`model::ModelClient`].
 
+#![deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)]
+
+mod agent;
+mod finish;
 pub mod model;
 pub mod shell;
+
+pub use agent::{DEFAULT_MAX_TURNS, Event, Outcome, RunResult, RunSettings, ShellOptions, run};
