@@ -98,10 +98,10 @@ a `RunResult` that serialises to JSON.
 
 **Acceptance:**
 
-- [ ] 4.1 Every scenario of the `agent-loop` spec has a passing test
-- [ ] 4.2 The whole-loop test: the fake model reads `/task/brief.md`, edits a file through `bash`, calls `finish done`; the test checks the file on disk and the result's JSON
-- [ ] 4.3 The library prints nothing to stdout or stderr itself
-- [ ] 4.4 The checks pass
+- [x] 4.1 Every scenario of the `agent-loop` spec has a passing test
+- [x] 4.2 The whole-loop test: the fake model reads `/task/brief.md`, edits a file through `bash`, calls `finish done`; the test checks the file on disk and the result's JSON
+- [x] 4.3 The library prints nothing to stdout or stderr itself
+- [x] 4.4 The checks pass
 
 ## 5. Env config and CLI <a id="v5-env-config-and-cli"></a>
 
