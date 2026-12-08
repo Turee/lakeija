@@ -1,7 +1,10 @@
 ## Approval
 
-- **Plan approval:** Pending <!-- reviewer, YYYY-MM-DD, their words -->
-- **Reviewed commit:** <!-- sha of the commit with proposal, specs, design and verticals -->
+- **Plan approval:** Approved by the project orchestrator of lakeija in the operator's place
+  (operator 2026-12-09: "you review them"), 2026-12-09: "approved with four amendments" -
+  turn budget 1000, one exit code per outcome, the LICENSE copyright line, CI permissions and
+  pinned actions; all four are in the reviewed commit.
+- **Reviewed commit:** 2ab2abe (review of 54f05dd plus the four amendments)
 
 <!-- Never infer approval from this file existing. After a change to behaviour, scope,
      acceptance, blockers or a tier, append a new approval below the old one. In this project the
