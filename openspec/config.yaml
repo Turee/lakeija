@@ -8,6 +8,10 @@ context: |
   CLAUDE.md holds the project's conventions and the commands of its checks.
   Commit messages and pull request titles follow Conventional Commits (feat:, fix:, docs:,
   chore:, refactor:, test:, ci:), with a scope where it helps, e.g. feat(agent): ...
+  Checks, run inside the Nix dev shell (`nix develop -c ...`) and in CI, from the repository root:
+    - `cargo fmt --all --check`
+    - `cargo clippy --workspace --all-targets -- -D warnings`
+    - `cargo test --workspace`
 
 # Per-artifact rules (optional):
 # rules:

@@ -1,0 +1,8 @@
+[package]
+name = "lakeija-config"
+description = "Configuration for lakeija: model settings from the environment"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT"
+repository.workspace = true
