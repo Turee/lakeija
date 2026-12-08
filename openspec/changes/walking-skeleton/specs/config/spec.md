@@ -1,60 +1,27 @@
 ## Purpose
 
-Where lakeija's model settings come from: a JSON file in the user's config directory, with
-environment variables over it, described by a JSON Schema generated from the Rust types.
+Where lakeija's model settings come from. For now only environment variables; the JSON config
+files of a later change will sit under the same resolution.
 
 ## ADDED Requirements
 
-### Requirement: Models in the user's config file
+### Requirement: Model settings from the environment
 
-lakeija SHALL read `$XDG_CONFIG_HOME/lakeija/config.json` (`~/.config/lakeija/config.json` when
-`XDG_CONFIG_HOME` is unset). The file SHALL hold named models, each with a `base_url`, a `model`
-id and either an `api_key` or an `api_key_env` naming the environment variable that holds the
-key, and a `default_model` naming one of them. A missing file SHALL be the same as an empty one.
+lakeija SHALL resolve the model from `LAKEIJA_BASE_URL` (the endpoint's base URL, required),
+`LAKEIJA_MODEL` (the model id, required) and `LAKEIJA_API_KEY` (optional). Resolution SHALL take
+the environment as a map, so callers and tests choose what it sees.
 
-#### Scenario: Pick the default model
+#### Scenario: All set
 
-- **WHEN** the file defines models `qwen` and `gpt` with `default_model` `qwen`
-- **THEN** the resolved model is `qwen` with its base URL and model id
+- **WHEN** the three variables are set
+- **THEN** the resolved model has that base URL, model id and key
 
-#### Scenario: Key from the environment
+#### Scenario: No key
 
-- **WHEN** model `gpt` has `api_key_env` `OPENAI_API_KEY` and that variable is set
-- **THEN** the resolved key is the variable's value
+- **WHEN** only `LAKEIJA_BASE_URL` and `LAKEIJA_MODEL` are set
+- **THEN** the resolved model has no key
 
-#### Scenario: Invalid file
+#### Scenario: Missing settings
 
-- **WHEN** the file is not valid JSON or has an unknown field
-- **THEN** loading fails with an error naming the file and the problem
-
-### Requirement: Environment over the file
-
-`LAKEIJA_MODEL` SHALL choose the model by name over `default_model`. `LAKEIJA_BASE_URL`,
-`LAKEIJA_MODEL_ID` and `LAKEIJA_API_KEY` SHALL override the chosen model's fields. With no file,
-`LAKEIJA_BASE_URL` and `LAKEIJA_MODEL_ID` SHALL be enough to resolve a model. A name chosen on
-the command line SHALL win over `LAKEIJA_MODEL`.
-
-#### Scenario: Run with env only
-
-- **WHEN** there is no config file and `LAKEIJA_BASE_URL` and `LAKEIJA_MODEL_ID` are set
-- **THEN** the resolved model uses them, with no key unless `LAKEIJA_API_KEY` is set
-
-#### Scenario: Unknown model name
-
-- **WHEN** `LAKEIJA_MODEL` names a model the file does not define
-- **THEN** resolving fails with an error listing the defined names
-
-#### Scenario: Nothing configured
-
-- **WHEN** there is no file and no `LAKEIJA_*` variables
-- **THEN** resolving fails with an error saying where the config file goes and which variables work
-
-### Requirement: Generated JSON Schema
-
-The config types SHALL generate a JSON Schema of `config.json`, and the CLI SHALL print it, so an
-editor can validate the file.
-
-#### Scenario: Schema matches the types
-
-- **WHEN** the schema is generated
-- **THEN** a valid example config validates against it and a config with an unknown field does not
+- **WHEN** `LAKEIJA_BASE_URL` or `LAKEIJA_MODEL` is unset or empty
+- **THEN** resolution fails with an error naming every missing variable
