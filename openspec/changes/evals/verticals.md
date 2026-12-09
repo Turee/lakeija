@@ -40,9 +40,9 @@ host-process line. No behaviour changes without a factory.
 
 **Acceptance:**
 
-- [ ] 1.1 Every scenario of "A host can supply the shell" and "A supplied shell describes itself in the prompt" has a passing test
-- [ ] 1.2 The existing agent and CLI tests pass unchanged, and the system prompt without a factory is byte-for-byte the same as before (a test pins it)
-- [ ] 1.3 `ShellFactory` and the new field are documented on the public API
+- [x] 1.1 Every scenario of "A host can supply the shell" and "A supplied shell describes itself in the prompt" has a passing test
+- [x] 1.2 The existing agent and CLI tests pass unchanged, and the system prompt without a factory is byte-for-byte the same as before (a test pins it)
+- [x] 1.3 `ShellFactory` and the new field are documented on the public API
 
 ## 2. Runner and the lakeija arm <a id="v2-runner-and-the-lakeija-arm"></a>
 
