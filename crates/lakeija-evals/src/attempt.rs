@@ -24,7 +24,7 @@ pub enum Arm {
     /// lakeija's virtual shell, as `lakeija run` has it.
     Lakeija,
     /// A real bash in a bubblewrap jail, with lakeija's own commands
-    /// bridged in: see [`crate::baseline`].
+    /// bridged in.
     Baseline,
 }
 
