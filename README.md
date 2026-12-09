@@ -14,8 +14,9 @@ Coding agents are often run as a subagent: a parent program hands over a task, w
 back what happened. For that job the agent needs to be small and predictable. lakeija gives the
 model exactly one tool, `bash`, and that bash is virtual. It runs in-process over a project
 directory that is mounted at `/work`, with no network. The shell starts no host process, so a
-model that goes wrong can edit the project but cannot reach the machine around it. The exception
-is the [commands you register](#registered-commands): those are real processes with your rights.
+model that goes wrong can edit the project but cannot reach the machine around it. The
+exceptions are [`git`](#git), which runs in a jail, and the
+[commands you register](#registered-commands), which are real processes with your rights.
 
 Text work such as reading, searching, and editing files runs inside that virtual shell. A
 parent gets a single JSON result and an exit code it can branch on, without parsing the
@@ -32,10 +33,12 @@ transcript.
   ends a run, and a text-only answer gets a reminder to use the tool.
 - **Virtual files.** The brief is at `/task/brief.md` and the budgets are at `/task/budget`,
   both read-only. `.git` and `lakeija.json` at the project root are read-only in the shell too,
-  so the shell cannot change git configuration, hooks or the registered commands. A read-only
-  `git` command for history is planned.
+  so the shell cannot change git configuration, hooks or the registered commands. The
+  [`git` command](#git) reads history.
 - **Text work in-process.** The shell's own commands run inside the lakeija process over
   bashkit, with no network and no host processes.
+- **`git` for history.** `git log`, `diff`, `show`, `blame` and `status` run the host's real git
+  in a read-only jail. See [git](#git).
 - **Editing with `apply-patch`.** The model edits files with `apply-patch` (also `apply_patch`),
   next to bashkit's own `patch` for unified diffs. It takes a patch in the `*** Begin Patch`
   envelope on stdin or as one argument, finds hunks by their context lines, and applies the
@@ -52,6 +55,38 @@ transcript.
   *** End Patch
   EOF
   ```
+
+## git
+
+The model reads history with `git` in the shell: `git log`, `git diff`, `git show`,
+`git blame`, `git status`. It is the host's real git, run on the project inside a
+[bubblewrap](https://github.com/containers/bubblewrap) jail, because git can run programs
+(aliases, `-c`, filter and diff drivers, `--upload-pack=`) and argument checks cannot stop that.
+The jail is the boundary.
+
+**What the jail allows:** the project is mounted read-only at `/work`, and so are a worktree's
+gitdir and common dir and the system directories git needs. There is a throwaway `/tmp` and a
+minimal `/dev`. There is no network, no home directory and a clean environment, so no
+credentials. Whatever git starts runs in the jail too.
+
+**What it does not allow:** writing anything to the project or to `.git` (commits, checkouts,
+config and the like fail), the network (fetch, push, clone) and hooks.
+
+**Requirements:** Linux, `git` and `bwrap` on lakeija's `PATH`, and unprivileged user
+namespaces. On Ubuntu 24.04 and later the sysctl `kernel.apparmor_restrict_unprivileged_userns`
+is `1` by default and blocks them; set it to `0` (or give `bwrap` an AppArmor profile). Where the
+jail cannot be set up, `git` stays registered and every call exits 126 and says why. There is no
+unjailed fallback. On other systems than Linux it is always 126.
+
+**Two limits:**
+
+- Inside most containers (Docker's default seccomp profile, no user namespaces) bwrap cannot set
+  up the jail, so `git` answers 126. Run lakeija on the host, or give the container what bwrap
+  needs.
+- Objects reached through `objects/info/alternates` that lie outside the project are not
+  bound, so such a repository reads as incomplete.
+
+An embedding host can replace `git` by registering a host command of that name.
 
 ## Build
 
@@ -191,7 +226,8 @@ raise what reaches the model.
 ## Sandboxing registered commands
 
 **Registered commands run unsandboxed, with your rights**, unless you wrap their `argv` in a
-sandbox of your choice. lakeija has no sandbox of its own.
+sandbox of your choice. lakeija has no sandbox of its own (`git` is the exception: it has its own jail, see
+[git](#git)).
 
 - Read a cloned project's `lakeija.json` before you run lakeija on it.
 - `lakeija.json` is read-only to the model's shell, but a build or test command still runs

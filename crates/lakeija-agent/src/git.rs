@@ -274,6 +274,9 @@ mod jail {
         ("safe.directory", "*"),
     ];
 
+    /// How much of the start and of the end of each of git's streams is kept.
+    const STREAM_CAP: usize = 1024 * 1024;
+
     pub(super) struct Jail {
         /// The project directory on the host, canonical when it exists.
         project: PathBuf,
@@ -434,7 +437,6 @@ mod jail {
         let input = child.stdin.take();
         let mut output = child.stdout.take();
         let mut errors = child.stderr.take();
-        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let write = async move {
             if let (Some(mut pipe), Some(text)) = (input, stdin) {
                 // git may not read its stdin and close the pipe: not an error.
@@ -442,21 +444,66 @@ mod jail {
             }
         };
         let read_out = async {
-            if let Some(pipe) = output.as_mut() {
-                let _ = pipe.read_to_end(&mut stdout).await;
+            match output.as_mut() {
+                Some(pipe) => read_capped(pipe, STREAM_CAP).await,
+                None => Vec::new(),
             }
         };
         let read_err = async {
-            if let Some(pipe) = errors.as_mut() {
-                let _ = pipe.read_to_end(&mut stderr).await;
+            match errors.as_mut() {
+                Some(pipe) => read_capped(pipe, STREAM_CAP).await,
+                None => Vec::new(),
             }
         };
-        let ((), (), (), status) = tokio::join!(write, read_out, read_err, child.wait());
+        let ((), stdout, stderr, status) = tokio::join!(write, read_out, read_err, child.wait());
         Ok(Finished {
             stdout,
             stderr,
             status: status?,
         })
+    }
+
+    /// All of `pipe`, but at most its first and last `cap` bytes, with a
+    /// marker naming how many bytes were dropped between them. The pipe is
+    /// always drained to its end, so git never blocks on a full pipe.
+    pub(super) async fn read_capped(
+        mut pipe: impl tokio::io::AsyncRead + Unpin,
+        cap: usize,
+    ) -> Vec<u8> {
+        let mut head = Vec::new();
+        let mut tail: Vec<u8> = Vec::new();
+        let mut dropped = 0usize;
+        let mut chunk = vec![0u8; 64 * 1024];
+        loop {
+            let n = match pipe.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            };
+            let mut data = &chunk[..n];
+            if head.len() < cap {
+                let take = (cap - head.len()).min(data.len());
+                head.extend_from_slice(&data[..take]);
+                data = &data[take..];
+            }
+            tail.extend_from_slice(data);
+            if tail.len() > 2 * cap {
+                let excess = tail.len() - cap;
+                tail.drain(..excess);
+                dropped += excess;
+            }
+        }
+        if tail.len() > cap {
+            let excess = tail.len() - cap;
+            tail.drain(..excess);
+            dropped += excess;
+        }
+        if dropped > 0 {
+            head.extend_from_slice(
+                format!("\n[git: {dropped} bytes dropped from the middle]\n").as_bytes(),
+            );
+        }
+        head.extend_from_slice(&tail);
+        head
     }
 
     /// Whether bwrap failed to set the jail up, rather than git failing in it:
@@ -487,6 +534,25 @@ mod jail {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn read_capped_keeps_the_first_and_last_bytes_and_names_the_rest() {
+        let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        let kept = jail::read_capped(&data[..], 1000).await;
+        let marker = b"\n[git: 98000 bytes dropped from the middle]\n";
+        assert_eq!(kept.len(), 2000 + marker.len());
+        assert_eq!(&kept[..1000], &data[..1000]);
+        assert_eq!(&kept[1000..1000 + marker.len()], marker);
+        assert_eq!(&kept[1000 + marker.len()..], &data[99_000..]);
+    }
+
+    #[tokio::test]
+    async fn read_capped_leaves_small_output_alone() {
+        let data = vec![7u8; 2000];
+        assert_eq!(jail::read_capped(&data[..], 1000).await, data);
+        let data = vec![7u8; 10];
+        assert_eq!(jail::read_capped(&data[..], 1000).await, data);
+    }
 
     #[test]
     fn normalize_applies_dots() {
