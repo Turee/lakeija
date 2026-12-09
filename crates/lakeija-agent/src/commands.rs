@@ -47,9 +47,9 @@ impl RegisteredCommand {
     }
 }
 
-/// lakeija's own commands. `apply-patch` and `git` are reserved for commands
+/// lakeija's own commands. `apply-patch`, `apply_patch` and `git` are reserved for commands
 /// lakeija may provide.
-const LAKEIJA_COMMANDS: &[&str] = &["finish", "apply-patch", "git"];
+const LAKEIJA_COMMANDS: &[&str] = &["finish", "apply-patch", "apply_patch", "git"];
 
 /// The reserved words of bash.
 const BASH_RESERVED_WORDS: &[&str] = &[

@@ -14,6 +14,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)]
 
 mod agent;
+mod apply_patch;
 mod budget;
 mod commands;
 mod finish;
@@ -24,4 +25,5 @@ pub use agent::{
     DEFAULT_MAX_TOKENS, DEFAULT_MAX_TURNS, DEFAULT_MAX_WALL_TIME, Event, Outcome, RunResult,
     RunSettings, ShellOptions, run,
 };
+pub use apply_patch::ApplyPatch;
 pub use commands::{RegisteredCommand, shadowed};
