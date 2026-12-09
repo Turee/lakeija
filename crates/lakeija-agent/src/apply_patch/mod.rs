@@ -380,21 +380,27 @@ impl HostCommand for ApplyPatch {
             Err(PatchError::Refused(message)) => return fail(message, 1),
             Err(PatchError::NoPatch) => return fail(NO_PATCH.trim_end(), 1),
         };
-        let (changes, report) = match plan(ctx.files(), ctx.cwd(), format, &ops).await {
+        let Planned {
+            changes,
+            report,
+            fuzzy,
+        } = match plan(ctx.files(), ctx.cwd(), format, &ops).await {
             Ok(planned) => planned,
             Err(message) => return fail(message, 1),
         };
+        let fuzzy: String = fuzzy.iter().map(|line| format!("{line}\n")).collect();
         if check {
             return CommandResult::ok(format!(
                 "Check only: the patch applies; nothing was written. It would update the \
-                 following files:\n{report}"
+                 following files:\n{report}{fuzzy}"
             ))
             .into();
         }
         match write_all(ctx.files(), changes).await {
-            Ok(()) => {
-                CommandResult::ok(format!("Success. Updated the following files:\n{report}")).into()
-            }
+            Ok(()) => CommandResult::ok(format!(
+                "Success. Updated the following files:\n{report}{fuzzy}"
+            ))
+            .into(),
             Err(message) => fail(message, 1),
         }
     }
@@ -423,14 +429,24 @@ impl Wording {
     }
 }
 
+/// A patch checked against the files, ready to write.
+struct Planned {
+    changes: Vec<Change>,
+    /// The files, one `A|M|D path` line each.
+    report: String,
+    /// For each hunk placed only with one context line off:
+    /// `fuzzy <path> hunk <n> of <m>: <what was tolerated>`.
+    fuzzy: Vec<String>,
+}
+
 /// Check the whole patch against the files and work out every write. Paths
-/// are relative to `base`. The report lists the files as `A|M|D path`.
+/// are relative to `base`.
 async fn plan(
     files: &dyn ShellFiles,
     base: &str,
     format: PatchFormat,
     ops: &[Op],
-) -> Result<(Vec<Change>, String), String> {
+) -> Result<Planned, String> {
     let wording = Wording {
         envelope: format == PatchFormat::Envelope,
     };
@@ -465,6 +481,7 @@ async fn plan(
 
     let mut changes = Vec::new();
     let mut report = String::new();
+    let mut fuzzy = Vec::new();
     for (op, (from, to)) in ops.iter().zip(resolved) {
         match op {
             Op::Add {
@@ -539,9 +556,15 @@ async fn plan(
                     let text = String::from_utf8(bytes).map_err(|_| {
                         format!("{path} is not valid UTF-8 text and cannot be patched")
                     })?;
-                    matcher::apply_hunks(&text, hunks)
-                        .map_err(|error| error.describe(path))?
-                        .into_bytes()
+                    let applied =
+                        matcher::apply_hunks(&text, hunks).map_err(|error| error.describe(path))?;
+                    fuzzy.extend(
+                        applied
+                            .fuzzy
+                            .iter()
+                            .map(|note| format!("fuzzy {path} {note}")),
+                    );
+                    applied.text.into_bytes()
                 };
                 let shown = match (move_to, &to) {
                     (Some(shown), Some(target)) => {
@@ -572,7 +595,11 @@ async fn plan(
             }
         }
     }
-    Ok((changes, report))
+    Ok(Planned {
+        changes,
+        report,
+        fuzzy,
+    })
 }
 
 /// Write the changes in order. When one fails, take back the ones already
