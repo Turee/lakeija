@@ -9,11 +9,11 @@ README with its checked examples.
 
 | # | Vertical | Issue | Type | Tier | Verified with | Blocked by | Delivers |
 |---|----------|-------|------|------|---------------|------------|----------|
-| 1 | Config files, precedence and schema | TBD | AFK | medium | config unit tests with temp dirs, schema tests, CLI e2e | - | `config.json` and `lakeija.json` loaded with env > project > home > default, errors naming file and key, `schemas/`, `lakeija schema`, examples |
-| 2 | Token and wall-time budgets, /task/budget | TBD | AFK | medium | loop tests with the fake model and the real shell, CLI e2e | 1 | five budgets in the run, `budget_exhausted` naming the budget, wall time stopping work in flight, `/task/budget` |
-| 3 | Registered commands in the agent | TBD | AFK | hard | shell and loop tests starting real processes | 2 | host-process commands by name, args, stdin, cwd, env, timeout with group kill, output cut, reserved-name check, prompt listing |
-| 4 | Registered commands from lakeija.json | TBD | AFK | easy | config tests, CLI e2e against wiremock | 3 | `commands` in `lakeija.json` run through `lakeija run`; loader rejects shadowing names and over-long timeouts |
-| 5 | README | TBD | AFK | easy | review against the shipped CLI; a test that the README holds the example files | 4 | config files, registered commands, budgets, sandboxing section with examples |
+| 1 | Config files, precedence and schema | #21 | AFK | medium | config unit tests with temp dirs, schema tests, CLI e2e | - | `config.json` and `lakeija.json` loaded with env > project > home > default, errors naming file and key, `schemas/`, `lakeija schema`, examples |
+| 2 | Token and wall-time budgets, /task/budget | #22 | AFK | medium | loop tests with the fake model and the real shell, CLI e2e | 1 | five budgets in the run, `budget_exhausted` naming the budget, wall time stopping work in flight, `/task/budget` |
+| 3 | Registered commands in the agent | #23 | AFK | hard | shell and loop tests starting real processes | 2 | host-process commands by name, args, stdin, cwd, env, timeout with group kill, output cut, reserved-name check, prompt listing |
+| 4 | Registered commands from lakeija.json | #24 | AFK | easy | config tests, CLI e2e against wiremock | 3 | `commands` in `lakeija.json` run through `lakeija run`; loader rejects shadowing names and over-long timeouts |
+| 5 | README | #25 | AFK | easy | review against the shipped CLI; a test that the README holds the example files | 4 | config files, registered commands, budgets, sandboxing section with examples |
 
 ## 1. Config files, precedence and schema <a id="v1-config-files-precedence-and-schema"></a>
 
@@ -21,7 +21,7 @@ README with its checked examples.
 - **Tier:** medium - serde types, a merge and error paths; the choices are the error type and how the key path is kept.
 - **Verified with:** unit tests in `lakeija-config` with hand-built env maps and `tempfile` dirs; schema tests; CLI end-to-end tests against `wiremock`
 - **Blocked by:** None
-- **Issue:** TBD
+- **Issue:** #21
 - **Specs:** config: Config files; Keys of each file; Model settings; Budget settings and precedence; Errors name the file and the key; A JSON Schema per file. cli: Exit codes; lakeija schema; Config from files (except the registered-command and shadowing scenarios)
 - **Human step:** None
 
@@ -50,7 +50,7 @@ the JSON `error` result.
 - **Tier:** medium - cancelling a model request or a bashkit exec at a deadline and a computed read-only file in the adapter; both have clear seams.
 - **Verified with:** loop tests in `lakeija-agent` with `ScriptedModel` (and a slow test model) over the real shell; a CLI e2e test
 - **Blocked by:** 1
-- **Issue:** TBD
+- **Issue:** #22
 - **Specs:** budgets: The budgets and their defaults; Running out ends the run; Command timeout and output budgets apply to every call; /task/budget (the wall-time-during-a-registered-command scenario lands in vertical 3). agent-loop: The system prompt and the brief (the `/task/budget` line)
 - **Human step:** None
 
@@ -74,7 +74,7 @@ and `budget`. The prompt mentions `/task/budget`. The CLI passes the two new bud
 - **Tier:** hard - the first host process: process groups, killing on timeout and on a dropped future, concurrent pipe reads, cwd mapping from the virtual shell.
 - **Verified with:** integration tests in `lakeija-agent` that start real processes from the real shell over temp projects, and loop tests with `ScriptedModel`
 - **Blocked by:** 2
-- **Issue:** TBD
+- **Issue:** #23
 - **Specs:** registered-commands: No shadowing (the library-host scenario and `shadowed()`); Calling a command by its name; Where the process runs; Timeout and output of a command; Commands listed for the model. shell: No network and no host processes; Host commands know the working directory. budgets: Running out ends the run (during a command). agent-loop: The system prompt and the brief
 - **Human step:** None
 
@@ -100,7 +100,7 @@ that does the same), exit codes 124/127/128+n, output cut to its budget. `ShellO
 - **Tier:** easy - wiring the loader's predicate to `shadowed()` and the parsed commands into `ShellOptions`, plus one cross-key check.
 - **Verified with:** config unit tests; CLI end-to-end tests against `wiremock` on temp projects
 - **Blocked by:** 3
-- **Issue:** TBD
+- **Issue:** #24
 - **Specs:** registered-commands: Declaring commands; No shadowing (loader scenarios); Timeout and output of a command (the over-long timeout error); Commands listed for the model (end to end). cli: Config from files ("A registered command end to end", "A shadowing name")
 - **Human step:** None
 
@@ -120,7 +120,7 @@ timeout budget, naming both keys; `lakeija run` passes the commands into the run
 - **Tier:** easy - documentation of shipped behaviour; the sandboxing examples need care to stay generic.
 - **Verified with:** review of the text against the CLI; a test that the README holds `examples/config.json` and `examples/lakeija.json` verbatim
 - **Blocked by:** 4
-- **Issue:** TBD
+- **Issue:** #25
 - **Specs:** None (documentation; the examples are covered by config: A JSON Schema per file)
 - **Human step:** None
 
