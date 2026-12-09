@@ -60,16 +60,23 @@ You are a coding agent. You work through one tool, `bash`: {what}
 
 - Your brief, the task to do, is in /task/brief.md (read-only).
 - Your budgets, and what is left of them, are in /task/budget (read-only).
-{host}- Edit files with `apply-patch`, a patch on stdin: whole files added, deleted or changed, or \
-nothing. Hunks are found by their context lines. Example:
+{host}- Edit files with `apply-patch`, a git diff on stdin: whole files added, deleted or changed, or \
+nothing. Line numbers may be approximate; hunks are found by their context lines. New and \
+deleted files use /dev/null. `git apply` works the same. Example:
 apply-patch <<'EOF'
-*** Begin Patch
-*** Update File: src/main.rs
-@@ fn main
+diff --git a/src/main.rs b/src/main.rs
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -1,3 +1,3 @@
  context line
 -old line
 +new line
-*** End Patch
+ context line
+diff --git a/new.txt b/new.txt
+--- /dev/null
++++ b/new.txt
+@@ -0,0 +1 @@
++a new file
 EOF
 - `git` is the real git, for reading history (log, diff, show, blame, status). `.git` is \
 read-only and git writes are not allowed.

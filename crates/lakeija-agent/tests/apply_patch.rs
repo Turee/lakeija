@@ -524,7 +524,12 @@ async fn help_describes_the_format() {
     let mut shell = shell(&fx.project).await;
     let result = shell.run("apply-patch --help").await;
     assert_eq!(result.exit_code, 0, "{result:?}");
+    let out = &result.stdout;
+    assert!(out.find("diff --git a/").unwrap() < out.find("*** Begin Patch").unwrap());
     for word in [
+        "--- /dev/null",
+        "+++ /dev/null",
+        "approximate",
         "*** Begin Patch",
         "*** Add File:",
         "*** Update File:",

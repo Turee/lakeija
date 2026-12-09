@@ -221,16 +221,20 @@ async fn first_request() {
         "network",
         "host process",
         ".git",
-        "apply-patch",
-        "*** Begin Patch",
-        "*** End Patch",
-        "@@ ",
+        "apply-patch <<'EOF'",
+        "diff --git a/",
+        "--- a/",
+        "+++ b/",
+        "@@ -",
+        "/dev/null",
+        "git apply",
         "except `git`",
         "reading history",
         "git writes are not allowed",
     ] {
         assert!(system.contains(part), "no {part:?} in: {system}");
     }
+    assert!(!system.contains("*** Begin Patch"), "{system}");
     assert!(user.contains("fix the typo"));
 }
 
@@ -378,6 +382,25 @@ async fn the_run_has_apply_patch_under_both_names() {
     assert_eq!(
         std::fs::read_to_string(dir.path().join("b.txt")).unwrap(),
         "two\n"
+    );
+}
+
+#[tokio::test]
+async fn a_git_diff_adds_a_file() {
+    let dir = project();
+    let model = ScriptedModel::new([
+        bash(
+            "apply-patch <<'EOF'\ndiff --git a/n.txt b/n.txt\n--- /dev/null\n+++ b/n.txt\n@@ -0,0 +1 @@\n+hi\nEOF",
+        ),
+        bash("finish done added"),
+    ]);
+    let result = run_in(dir.path(), &model).await;
+
+    assert_eq!(result.outcome, Outcome::Done, "{result:?}");
+    assert_eq!(result.reason, "added");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("n.txt")).unwrap(),
+        "hi\n"
     );
 }
 
