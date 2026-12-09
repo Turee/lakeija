@@ -134,10 +134,10 @@ through apply-patch while other git writes are refused.
 
 **Acceptance:**
 
-- [ ] 4.1 The first request's system prompt holds `apply-patch <<'EOF'`, `diff --git a/`, `--- a/`, `+++ b/`, `@@ -`, `/dev/null` and `git apply`, and not `*** Begin Patch`
-- [ ] 4.2 A scripted model's git diff adding a file, then `finish done added`, leaves the file and outcome `done`
-- [ ] 4.3 `apply-patch --help` matches the Help scenario
-- [ ] 4.4 The README's editing and git sections describe git diffs, the envelope as the second format, `git apply`, and bashkit's `patch` unchanged
+- [x] 4.1 The first request's system prompt holds `apply-patch <<'EOF'`, `diff --git a/`, `--- a/`, `+++ b/`, `@@ -`, `/dev/null` and `git apply`, and not `*** Begin Patch`
+- [x] 4.2 A scripted model's git diff adding a file, then `finish done added`, leaves the file and outcome `done`
+- [x] 4.3 `apply-patch --help` matches the Help scenario
+- [x] 4.4 The README's editing and git sections describe git diffs, the envelope as the second format, `git apply`, and bashkit's `patch` unchanged
 
 ## 5. Evals tell formats apart <a id="v5-evals-tell-formats-apart"></a>
 
