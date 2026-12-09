@@ -26,14 +26,20 @@ and the exit code. Tool calls of one assistant message SHALL run in order.
 ### Requirement: The system prompt and the brief
 
 The loop SHALL start each run with a system prompt that tells the model: it works through one
-tool, a virtual bash, on the project at `/work`; its brief is in `/task/brief.md`; there is no
-network and no host process; `.git` is read-only and git writes are not allowed; and it ends the
-run with `finish <done|ask|failed> <reason>`. The first user message SHALL hold the brief.
+tool, a virtual bash, on the project at `/work`; its brief is in `/task/brief.md` and its budgets
+in `/task/budget`; there is no network, and no host process except the registered commands
+listed in the prompt; `.git` is read-only and git writes are not allowed; and it ends the run
+with `finish <done|ask|failed> <reason>`. The first user message SHALL hold the brief.
 
 #### Scenario: First request
 
 - **WHEN** a run starts with the brief `fix the typo`
-- **THEN** the first request holds the system prompt naming `/work`, `/task/brief.md` and `finish`, then a user message containing `fix the typo`
+- **THEN** the first request holds the system prompt naming `/work`, `/task/brief.md`, `/task/budget` and `finish`, then a user message containing `fix the typo`
+
+#### Scenario: No registered commands
+
+- **WHEN** a run has no registered commands
+- **THEN** the system prompt says there is no host process and lists no commands
 
 ### Requirement: finish ends the run
 
@@ -68,17 +74,6 @@ standard command; `exit` keeps its bash meaning.
 
 - **WHEN** the model runs `exit 0`
 - **THEN** that command ends with exit code 0 and the run goes on
-
-### Requirement: Turn budget
-
-The loop SHALL end the run with outcome `budget_exhausted` when the number of model requests
-reaches the turn budget (default 1000, a run setting of the library), with a reason naming the
-budget. Only the harness sets this outcome.
-
-#### Scenario: Out of turns
-
-- **WHEN** the turn budget is 3 and the model never calls `finish`
-- **THEN** exactly 3 requests are made and the run ends with `budget_exhausted`
 
 ### Requirement: Answers without a tool call
 
