@@ -72,11 +72,11 @@ OpenAI client from the config with the `--model` override. `evals-out/` is added
 
 **Acceptance:**
 
-- [ ] 2.1 Every scenario of A task is a directory, Loading the task set, Each attempt runs on a fresh copy, Reproducible setup, The lakeija arm, and Pass or fail has a passing test
-- [ ] 2.2 "One task, one arm" and "No model configured" pass; an unknown `--task` exits 2 naming it; a harness error makes the exit code 1
-- [ ] 2.3 With `--jobs 3` and `--repeat 3` on two test tasks, `results.jsonl` holds six lines, each parsable, with distinct (task, attempt) pairs
-- [ ] 2.4 "The key and the endpoint stay out" passes over the whole output directory, with a fake key and a fake base URL
-- [ ] 2.5 A setup that exits 1 gives a `harness_error` record naming its stderr, no model request, and exit code 1; other attempts still run
+- [x] 2.1 Every scenario of A task is a directory, Loading the task set, Each attempt runs on a fresh copy, Reproducible setup, The lakeija arm, and Pass or fail has a passing test
+- [x] 2.2 "One task, one arm" and "No model configured" pass; an unknown `--task` exits 2 naming it; a harness error makes the exit code 1
+- [x] 2.3 With `--jobs 3` and `--repeat 3` on two test tasks, `results.jsonl` holds six lines, each parsable, with distinct (task, attempt) pairs
+- [x] 2.4 "The key and the endpoint stay out" passes over the whole output directory, with a fake key and a fake base URL
+- [x] 2.5 A setup that exits 1 gives a `harness_error` record naming its stderr, no model request, and exit code 1; other attempts still run
 
 ## 3. Measurements, summary and report <a id="v3-measurements-summary-and-report"></a>
 
