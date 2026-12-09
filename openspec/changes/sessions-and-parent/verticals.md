@@ -100,12 +100,12 @@ config, and resumes, with the same output and exit codes.
 
 **Acceptance:**
 
-- [ ] 3.1 Every scenario of the `cli` requirements listed above has a passing test, including "Answering an ask end to end" with the second request asserted whole
-- [ ] 3.2 A run with `LAKEIJA_API_KEY=sk-test-secret` leaves no file in its session containing it
-- [ ] 3.3 A `budget_exhausted` run resumed with `continue` gets a fresh turn budget, and `meta.json` shows two invocations with the turns of both summed
-- [ ] 3.4 `lakeija resume --help` and `lakeija run --help` describe the session and the exit codes
-- [ ] 3.5 Every CLI test runs with a temp `XDG_STATE_HOME`, and the existing CLI tests pass
-- [ ] 3.6 The checks pass
+- [x] 3.1 Every scenario of the `cli` requirements listed above has a passing test, including "Answering an ask end to end" with the second request asserted whole
+- [x] 3.2 A run with `LAKEIJA_API_KEY=sk-test-secret` leaves no file in its session containing it
+- [x] 3.3 A `budget_exhausted` run resumed with `continue` gets a fresh turn budget, and `meta.json` shows two invocations with the turns of both summed
+- [x] 3.4 `lakeija resume --help` and `lakeija run --help` describe the session and the exit codes
+- [x] 3.5 Every CLI test runs with a temp `XDG_STATE_HOME`, and the existing CLI tests pass
+- [x] 3.6 The checks pass
 
 ## 4. JSON-lines progress and sessions list <a id="v4-json-lines-progress-and-sessions-list"></a>
 
