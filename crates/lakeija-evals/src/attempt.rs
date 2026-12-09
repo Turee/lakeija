@@ -1,6 +1,6 @@
 //! One attempt: copy, setup, the agent, the check, a record.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -14,7 +14,9 @@ use lakeija_config::Dirs;
 use serde::{Deserialize, Serialize};
 
 use crate::baseline::BaselineFactory;
-use crate::measure::{CommandFailure, PatchLog, RecordingPatch, command_stats};
+use crate::measure::{
+    CommandFailure, FormatStats, PatchLog, PatchRecord, RecordingGit, RecordingPatch, command_stats,
+};
 use crate::task::{Expect, Task};
 
 /// The shell an attempt works through.
@@ -130,7 +132,7 @@ pub struct Record {
     /// Each failed call: its first word and the first line of its stderr.
     #[serde(default)]
     pub failures: Vec<CommandFailure>,
-    /// Calls of `apply-patch` or `apply_patch`.
+    /// Calls of `apply-patch`, `apply_patch` or `git apply`.
     #[serde(default)]
     pub patch_calls: u32,
     #[serde(default)]
@@ -141,6 +143,15 @@ pub struct Record {
     /// The first stderr line of each failed patch call.
     #[serde(default)]
     pub patch_failure_lines: Vec<String>,
+    /// Fuzzy hunks over all patch calls.
+    #[serde(default)]
+    pub patch_fuzzy: u32,
+    /// The patch counts per format name (`git-diff`, `envelope`, `none`).
+    #[serde(default)]
+    pub patch_formats: BTreeMap<String, FormatStats>,
+    /// Each patch call: format, name, exit code, fuzzy hunks.
+    #[serde(default)]
+    pub patches: Vec<PatchRecord>,
     /// The attempt's copy, when it was kept. Not part of the JSON.
     #[serde(skip)]
     pub kept: Option<PathBuf>,
@@ -300,6 +311,9 @@ pub(crate) async fn attempt(
         patch_failures: 0,
         patch_recoveries: 0,
         patch_failure_lines: Vec::new(),
+        patch_fuzzy: 0,
+        patch_formats: BTreeMap::new(),
+        patches: Vec::new(),
         kept: None,
     };
     let mut transcript = Vec::new();
@@ -418,6 +432,7 @@ async fn work_in(
     settings.shell.host_commands = vec![
         Arc::new(RecordingPatch::new("apply-patch", patches.clone())),
         Arc::new(RecordingPatch::new("apply_patch", patches.clone())),
+        Arc::new(RecordingGit::new(&settings.project_dir, patches.clone())),
     ];
 
     let baseline = (arm == Arm::Baseline).then(|| {
@@ -449,6 +464,9 @@ async fn work_in(
     record.patch_failures = patch.failures;
     record.patch_recoveries = patch.recoveries;
     record.patch_failure_lines = patch.failure_lines;
+    record.patch_fuzzy = patch.fuzzy;
+    record.patch_formats = patch.by_format;
+    record.patches = patches.records();
     // Never a model's failure: the attempt did not get the shell it is about.
     if let Some(failure) = baseline.and_then(|factory| factory.failure()) {
         return Err(format!("the baseline's jail failed: {failure}"));

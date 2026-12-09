@@ -1,12 +1,14 @@
 //! What an attempt measures beyond the run itself: command counts and
 //! failures from the transcript, and patch calls from a recording wrapper.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use lakeija_agent::ApplyPatch;
+use lakeija_agent::apply_patch::inspect;
 use lakeija_agent::model::{Message, ToolArguments};
 use lakeija_agent::shell::{HostCommand, HostCommandOutput, HostContext};
+use lakeija_agent::{ApplyPatch, GitCommand};
 use serde::{Deserialize, Serialize};
 
 /// The longest stderr line a record keeps.
@@ -99,7 +101,7 @@ pub fn command_stats(transcript: &[Message]) -> CommandStats {
     stats
 }
 
-/// One call of `apply-patch` or `apply_patch`.
+/// One call of `apply-patch`, `apply_patch` or `git apply`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatchCall {
     pub exit_code: i32,
@@ -107,6 +109,36 @@ pub struct PatchCall {
     pub stderr: String,
     /// The files the patch named, as absolute normalised paths.
     pub files: Vec<String>,
+    /// The patch's format: `git-diff`, `envelope` or `none`.
+    pub format: String,
+    /// The command the call went through: `apply-patch`, `apply_patch` or
+    /// `git apply`.
+    pub via: String,
+    /// The `fuzzy` lines of the call's report.
+    pub fuzzy: u32,
+}
+
+/// The counts of one patch format, or of all of them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FormatStats {
+    #[serde(default)]
+    pub calls: u32,
+    #[serde(default)]
+    pub failures: u32,
+    #[serde(default)]
+    pub recoveries: u32,
+    #[serde(default)]
+    pub fuzzy: u32,
+}
+
+/// One patch call as an attempt's record keeps it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatchRecord {
+    pub format: String,
+    pub via: String,
+    pub exit_code: i32,
+    #[serde(default)]
+    pub fuzzy: u32,
 }
 
 /// The patch calls of a run.
@@ -115,8 +147,11 @@ pub struct PatchStats {
     pub calls: u32,
     pub failures: u32,
     pub recoveries: u32,
+    pub fuzzy: u32,
     /// The first stderr line of each failure.
     pub failure_lines: Vec<String>,
+    /// The same counts per format name.
+    pub by_format: BTreeMap<String, FormatStats>,
 }
 
 /// Where a run's patch calls are collected.
@@ -137,6 +172,23 @@ impl PatchLog {
     pub fn stats(&self) -> PatchStats {
         patch_stats(&self.calls())
     }
+
+    /// Each call, as a record keeps it.
+    pub fn records(&self) -> Vec<PatchRecord> {
+        self.calls()
+            .into_iter()
+            .map(|call| PatchRecord {
+                format: call.format,
+                via: call.via,
+                exit_code: call.exit_code,
+                fuzzy: call.fuzzy,
+            })
+            .collect()
+    }
+
+    fn push(&self, call: PatchCall) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).push(call);
+    }
 }
 
 /// The counts of `calls`, in the order they were made.
@@ -146,9 +198,14 @@ pub fn patch_stats(calls: &[PatchCall]) -> PatchStats {
         ..PatchStats::default()
     };
     for (at, call) in calls.iter().enumerate() {
+        stats.fuzzy += call.fuzzy;
+        let format = stats.by_format.entry(call.format.clone()).or_default();
+        format.calls += 1;
+        format.fuzzy += call.fuzzy;
         if call.exit_code == 0 {
             continue;
         }
+        format.failures += 1;
         stats.failures += 1;
         stats.failure_lines.push(call.stderr.clone());
         let recovered = calls[at + 1..].iter().any(|later| {
@@ -156,6 +213,9 @@ pub fn patch_stats(calls: &[PatchCall]) -> PatchStats {
         });
         if recovered {
             stats.recoveries += 1;
+            if let Some(format) = stats.by_format.get_mut(&call.format) {
+                format.recoveries += 1;
+            }
         }
     }
     stats
@@ -181,26 +241,45 @@ pub fn normalise(cwd: &str, path: &str) -> String {
     format!("/{}", parts.join("/"))
 }
 
-/// The files a patch names, in its `*** Add/Update/Delete File:` and
-/// `*** Move to:` lines, made absolute against `cwd`.
-pub fn patch_files(patch: &str, cwd: &str) -> Vec<String> {
-    let mut files = Vec::new();
-    for line in patch.lines() {
-        for prefix in [
-            "*** Add File: ",
-            "*** Update File: ",
-            "*** Delete File: ",
-            "*** Move to: ",
-        ] {
-            if let Some(path) = line.strip_prefix(prefix) {
-                let file = normalise(cwd, path.trim());
-                if !files.contains(&file) {
-                    files.push(file);
-                }
-            }
-        }
+/// The patch text of a call: stdin, or the one argument. Calls with another
+/// shape (`--help`, bad arguments) have none.
+fn patch_text<'a>(args: &'a [String], stdin: Option<&'a str>) -> Option<&'a str> {
+    match (stdin.filter(|text| !text.trim().is_empty()), args) {
+        (Some(text), []) => Some(text),
+        (None, [one]) => Some(one.as_str()),
+        _ => None,
     }
-    files
+}
+
+/// The call of `via` that ended in `output`, for `patch` run in `cwd`.
+fn call_of(
+    via: &str,
+    cwd: &str,
+    patch: Option<&str>,
+    output: &HostCommandOutput,
+    fuzzy_lines: impl Fn(&HostCommandOutput) -> u32,
+) -> PatchCall {
+    let info = patch.map(|text| inspect(text, cwd));
+    PatchCall {
+        exit_code: output.result.exit_code,
+        stderr: if output.result.exit_code == 0 {
+            String::new()
+        } else {
+            cut_line(&output.result.stderr)
+        },
+        files: info.as_ref().map(|i| i.files.clone()).unwrap_or_default(),
+        format: info
+            .map_or(lakeija_agent::apply_patch::PatchFormat::None, |i| i.format)
+            .as_str()
+            .to_owned(),
+        via: via.to_owned(),
+        fuzzy: fuzzy_lines(output),
+    }
+}
+
+/// The lines of `text` that start with `prefix`.
+fn count_lines(text: &str, prefix: &str) -> u32 {
+    text.lines().filter(|line| line.starts_with(prefix)).count() as u32
 }
 
 /// `apply-patch` as the run has it, recording each call in a [`PatchLog`].
@@ -238,28 +317,64 @@ impl HostCommand for RecordingPatch {
         stdin: Option<&str>,
     ) -> HostCommandOutput {
         let output = self.inner.run_in(ctx, args, stdin).await;
-        let patch = match (stdin.filter(|text| !text.trim().is_empty()), args) {
-            (Some(text), []) => Some(text),
-            (None, [one]) => Some(one.as_str()),
-            _ => None,
-        };
         // `--help` and bad calls name no files, and still count as calls.
-        let call = PatchCall {
-            exit_code: output.result.exit_code,
-            stderr: if output.result.exit_code == 0 {
-                String::new()
-            } else {
-                cut_line(&output.result.stderr)
-            },
-            files: patch
-                .map(|text| patch_files(text, ctx.cwd()))
-                .unwrap_or_default(),
-        };
-        self.log
-            .0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(call);
+        let call = call_of(
+            self.name,
+            ctx.cwd(),
+            patch_text(args, stdin),
+            &output,
+            |out| count_lines(&out.result.stdout, "fuzzy "),
+        );
+        self.log.push(call);
+        output
+    }
+}
+
+/// `git` as the run has it, recording each `git apply` in a [`PatchLog`] and
+/// delegating every call.
+pub struct RecordingGit {
+    inner: GitCommand,
+    log: PatchLog,
+}
+
+impl RecordingGit {
+    pub fn new(project_dir: &std::path::Path, log: PatchLog) -> Self {
+        Self {
+            inner: GitCommand::new(project_dir),
+            log,
+        }
+    }
+}
+
+#[async_trait]
+impl HostCommand for RecordingGit {
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+
+    async fn run(&self, args: &[String], stdin: Option<&str>) -> HostCommandOutput {
+        self.inner.run(args, stdin).await
+    }
+
+    async fn run_in(
+        &self,
+        ctx: HostContext<'_>,
+        args: &[String],
+        stdin: Option<&str>,
+    ) -> HostCommandOutput {
+        let output = self.inner.run_in(ctx, args, stdin).await;
+        if args.first().map(String::as_str) == Some("apply") {
+            // The patch is stdin, or the one file argument; a file is not read
+            // here, so such a call names no files.
+            let call = call_of(
+                "git apply",
+                ctx.cwd(),
+                stdin.filter(|text| !text.trim().is_empty()),
+                &output,
+                |out| count_lines(&out.result.stderr, "warning: fuzzy "),
+            );
+            self.log.push(call);
+        }
         output
     }
 }
@@ -349,18 +464,91 @@ mod tests {
         assert_eq!(normalise("/work/src", "/work/b"), "/work/b");
     }
 
+    fn call_stub() -> PatchCall {
+        PatchCall {
+            exit_code: 0,
+            stderr: String::new(),
+            files: Vec::new(),
+            format: "git-diff".into(),
+            via: "git apply".into(),
+            fuzzy: 0,
+        }
+    }
+
+    #[test]
+    fn a_failed_git_diff_then_a_good_envelope_on_one_file_is_recovered() {
+        let diff = "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-x\n+y\n";
+        let envelope = "*** Begin Patch\n*** Update File: a.txt\n@@\n-x\n+y\n*** End Patch\n";
+        let failed = PatchCall {
+            exit_code: 1,
+            stderr: "no".into(),
+            files: inspect(diff, "/work").files,
+            ..call_stub()
+        };
+        let good = PatchCall {
+            files: inspect(envelope, "/work").files,
+            format: "envelope".into(),
+            via: "apply-patch".into(),
+            ..call_stub()
+        };
+        assert_eq!(failed.files, vec!["/work/a.txt".to_owned()]);
+        let stats = patch_stats(&[failed, good]);
+        assert_eq!((stats.failures, stats.recoveries), (1, 1));
+        // The recovery counts for the format of the call that failed.
+        assert_eq!(stats.by_format["git-diff"].recoveries, 1);
+        assert_eq!(stats.by_format["envelope"].calls, 1);
+    }
+
+    #[test]
+    fn counts_split_by_format_and_fuzzy_adds_up() {
+        let envelope = |exit_code, fuzzy| PatchCall {
+            exit_code,
+            format: "envelope".into(),
+            fuzzy,
+            ..call_stub()
+        };
+        let stats = patch_stats(&[
+            call_stub(),
+            PatchCall {
+                fuzzy: 2,
+                ..call_stub()
+            },
+            envelope(1, 0),
+            envelope(1, 0),
+        ]);
+        assert_eq!((stats.calls, stats.failures, stats.fuzzy), (4, 2, 2));
+        let git = &stats.by_format["git-diff"];
+        assert_eq!((git.calls, git.failures, git.fuzzy), (2, 0, 2));
+        let env = &stats.by_format["envelope"];
+        assert_eq!((env.calls, env.failures), (2, 2));
+    }
+
+    #[test]
+    fn fuzzy_lines_are_counted_on_the_right_stream() {
+        assert_eq!(
+            count_lines("ok\nfuzzy a hunk 1 of 1: x\nfuzzy b", "fuzzy "),
+            2
+        );
+        assert_eq!(
+            count_lines("warning: fuzzy a hunk 1 of 1\nfuzzy z\n", "warning: fuzzy "),
+            1
+        );
+    }
+
     #[test]
     fn a_relative_path_and_a_later_path_from_the_root_are_one_file() {
         let patch = "*** Begin Patch\n*** Update File: a.txt\n@@\n-x\n+y\n*** End Patch\n";
         let failed = PatchCall {
             exit_code: 1,
             stderr: "context not found".into(),
-            files: patch_files(patch, "/work/src"),
+            files: inspect(patch, "/work/src").files,
+            ..call_stub()
         };
         let good = PatchCall {
             exit_code: 0,
             stderr: String::new(),
-            files: patch_files(&patch.replace("a.txt", "src/a.txt"), "/work"),
+            files: inspect(&patch.replace("a.txt", "src/a.txt"), "/work").files,
+            ..call_stub()
         };
         let stats = patch_stats(&[failed, good]);
         assert_eq!((stats.calls, stats.failures, stats.recoveries), (2, 1, 1));
@@ -373,16 +561,19 @@ mod tests {
             exit_code: 1,
             stderr: "x".into(),
             files: vec!["/work/a".into()],
+            ..call_stub()
         };
         let other = PatchCall {
             exit_code: 0,
             stderr: String::new(),
             files: vec!["/work/b".into()],
+            ..call_stub()
         };
         let earlier_good = PatchCall {
             exit_code: 0,
             stderr: String::new(),
             files: vec!["/work/a".into()],
+            ..call_stub()
         };
         assert_eq!(
             patch_stats(&[earlier_good, failed.clone(), other]).recoveries,
