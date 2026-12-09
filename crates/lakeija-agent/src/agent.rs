@@ -1,6 +1,7 @@
 //! The agent loop: ask the model, run what it asks for in the shell, repeat
 //! until it calls `finish`, a budget runs out or the model fails.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,6 +17,7 @@ use crate::git::GitCommand;
 use crate::model::{
     Message, ModelClient, ModelRequest, ToolArguments, ToolCall, ToolDefinition, Usage,
 };
+use crate::session::{Session, canonical};
 use crate::shell::{
     BashkitShell, CommandResult, DEFAULT_OUTPUT_BUDGET, DEFAULT_TIMEOUT, HostCommand, Shell,
     ShellSettings, TaskFile,
@@ -136,6 +138,9 @@ pub enum Event {
     Command(String),
     /// The command last reported has finished.
     CommandDone { exit_code: i32 },
+    /// The session could not be written; the run goes on. Reported once for
+    /// the messages, and once more if the end of the run cannot be recorded.
+    Warning(String),
 }
 
 /// How a run ended.
@@ -154,7 +159,8 @@ pub enum Outcome {
     Error,
 }
 
-/// What a run returns. Serialises to `{"outcome","reason","turns","usage"}`.
+/// What a run returns. Serialises to `{"outcome","reason","turns","usage"}`,
+/// and `"session"` when the run was in a session.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RunResult {
     pub outcome: Outcome,
@@ -163,6 +169,9 @@ pub struct RunResult {
     pub turns: u32,
     /// Tokens spent, summed over the replies.
     pub usage: Usage,
+    /// The id of the session the run was recorded in, if it ran in one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
     /// The whole conversation, including the results of the last commands,
     /// which the model never saw. Not part of the JSON.
     #[serde(skip)]
@@ -177,8 +186,208 @@ pub async fn run(
     brief: &str,
     model: &dyn ModelClient,
     settings: RunSettings,
+    on_event: impl FnMut(Event) + Send,
+) -> RunResult {
+    let conversation = vec![
+        Message::System(system_prompt(&settings.shell.commands)),
+        Message::User(brief.into()),
+    ];
+    drive(brief, conversation, None, model, settings, on_event).await
+}
+
+/// Run a new session's brief, recording the conversation in `session` as the
+/// run goes. A write that fails does not end the run: it is reported once as
+/// [`Event::Warning`]. The result carries the session's id.
+pub async fn run_in(
+    session: &mut dyn Session,
+    model: &dyn ModelClient,
+    settings: RunSettings,
+    on_event: impl FnMut(Event) + Send,
+) -> RunResult {
+    let brief = session.brief().to_owned();
+    let conversation = vec![
+        Message::System(system_prompt(&settings.shell.commands)),
+        Message::User(brief.clone()),
+    ];
+    drive(
+        &brief,
+        conversation,
+        Some(session),
+        model,
+        settings,
+        on_event,
+    )
+    .await
+}
+
+/// Continue the session's transcript with `message` from the parent, whatever
+/// its last outcome, then run like a new run with budgets counted from zero.
+///
+/// In this order: a project directory other than the session's ends the run
+/// with [`Outcome::Error`] before anything is written or asked; the system
+/// prompt is replaced by the one `settings` give; unanswered tool calls are
+/// closed; the resume note and `message` are added; `/task/brief.md` holds
+/// the session's brief.
+pub async fn resume(
+    session: &mut dyn Session,
+    message: &str,
+    model: &dyn ModelClient,
+    settings: RunSettings,
+    on_event: impl FnMut(Event) + Send,
+) -> RunResult {
+    let project = canonical(&settings.project_dir);
+    let belongs_to = session.info().project_dir.clone();
+    if project != belongs_to {
+        return RunResult {
+            outcome: Outcome::Error,
+            reason: format!(
+                "the session belongs to the project {}, not {}",
+                belongs_to.display(),
+                project.display()
+            ),
+            turns: 0,
+            usage: Usage::default(),
+            session: Some(session.info().id.clone()),
+            transcript: session.transcript().to_vec(),
+        };
+    }
+    let brief = session.brief().to_owned();
+    let conversation = resume_conversation(
+        system_prompt(&settings.shell.commands),
+        session.transcript(),
+        &brief,
+        message,
+    );
+    drive(
+        &brief,
+        conversation,
+        Some(session),
+        model,
+        settings,
+        on_event,
+    )
+    .await
+}
+
+/// The note a resumed run starts with.
+const RESUME_NOTE: &str = "[lakeija] The run was resumed with a new shell: the working \
+directory is /work, variables and functions are gone, and only files under /work were kept.";
+
+/// What the model of a resumed session is shown: `system`, then the stored
+/// conversation without its old system prompt, its unanswered calls closed,
+/// then the note and the parent's `message` in one user message.
+fn resume_conversation(
+    system: String,
+    stored: &[Message],
+    brief: &str,
+    message: &str,
+) -> Vec<Message> {
+    let body = match stored.split_first() {
+        Some((Message::System(_), rest)) => rest,
+        _ => stored,
+    };
+    // A session killed before its start was recorded holds nothing but the brief.
+    let mut conversation = if body.is_empty() {
+        vec![Message::User(brief.into())]
+    } else {
+        close_unanswered(body)
+    };
+    let addition = format!("{RESUME_NOTE}\n\n{message}");
+    match conversation.last_mut() {
+        // No two user messages in a row.
+        Some(Message::User(last)) => {
+            last.push_str("\n\n");
+            last.push_str(&addition);
+        }
+        _ => conversation.push(Message::User(addition)),
+    }
+    conversation.insert(0, Message::System(system));
+    conversation
+}
+
+/// `messages` with a result for every tool call that has none, placed after
+/// the other results of its assistant message.
+fn close_unanswered(messages: &[Message]) -> Vec<Message> {
+    let mut closed = Vec::with_capacity(messages.len());
+    let mut rest = messages.iter().peekable();
+    while let Some(message) = rest.next() {
+        closed.push(message.clone());
+        let Message::Assistant { tool_calls, .. } = message else {
+            continue;
+        };
+        let mut answered = HashSet::new();
+        while let Some(result @ Message::Tool { call_id, .. }) = rest.peek() {
+            answered.insert(call_id.as_str());
+            closed.push((*result).clone());
+            rest.next();
+        }
+        for call in tool_calls
+            .iter()
+            .filter(|call| !answered.contains(call.id.as_str()))
+        {
+            closed.push(Message::Tool {
+                call_id: call.id.clone(),
+                content: NOT_RUN.into(),
+            });
+        }
+    }
+    closed
+}
+
+/// The result of a tool call the run ended before.
+const NOT_RUN: &str = "[not run: the run ended before this call]";
+
+/// Records a run in its session, if it has one. A failed write is reported
+/// once and never ends the run.
+struct Recorder<'a> {
+    session: Option<&'a mut dyn Session>,
+    warned: bool,
+}
+
+impl Recorder<'_> {
+    fn append(&mut self, message: &Message, on_event: &mut (impl FnMut(Event) + Send)) {
+        let Some(session) = self.session.as_deref_mut() else {
+            return;
+        };
+        if let Err(error) = session.append(message)
+            && !self.warned
+        {
+            self.warned = true;
+            on_event(Event::Warning(format!(
+                "the session could not be written, and the run goes on without it: {error}"
+            )));
+        }
+    }
+}
+
+/// The loop behind [`run`], [`run_in`] and [`resume`]: runs `conversation`,
+/// with `brief` in `/task/brief.md`.
+async fn drive(
+    brief: &str,
+    conversation: Vec<Message>,
+    session: Option<&mut dyn Session>,
+    model: &dyn ModelClient,
+    settings: RunSettings,
     mut on_event: impl FnMut(Event) + Send,
 ) -> RunResult {
+    let session_id = session.as_ref().map(|session| session.info().id.clone());
+    let mut recorder = Recorder {
+        session,
+        warned: false,
+    };
+    if let Some(session) = recorder.session.as_deref_mut()
+        && let Err(error) = session.start(&conversation)
+    {
+        // Without a start there is nothing to resume.
+        return RunResult {
+            outcome: Outcome::Error,
+            reason: error.to_string(),
+            turns: 0,
+            usage: Usage::default(),
+            session: session_id,
+            transcript: conversation,
+        };
+    }
     let finish = FinishSlot::default();
     let meter = BudgetMeter::new(&settings);
     let commands = settings.shell.commands;
@@ -217,10 +426,7 @@ pub async fn run(
     };
 
     let mut request = ModelRequest {
-        messages: vec![
-            Message::System(system_prompt(&commands)),
-            Message::User(brief.into()),
-        ],
+        messages: conversation,
         tools: vec![bash_tool()],
     };
     let mut turns = 0;
@@ -254,20 +460,35 @@ pub async fn run(
             if let Some(text) = reply.text.as_ref().filter(|text| !text.is_empty()) {
                 on_event(Event::ModelText(text.clone()));
             }
-            request.messages.push(Message::Assistant {
-                text: reply.text,
-                tool_calls: reply.tool_calls.clone(),
-            });
+            push(
+                &mut request,
+                &mut recorder,
+                &mut on_event,
+                Message::Assistant {
+                    text: reply.text,
+                    tool_calls: reply.tool_calls.clone(),
+                },
+            );
             if reply.tool_calls.is_empty() {
-                request.messages.push(Message::User(REMINDER.into()));
+                push(
+                    &mut request,
+                    &mut recorder,
+                    &mut on_event,
+                    Message::User(REMINDER.into()),
+                );
                 continue;
             }
             for call in reply.tool_calls {
                 let content = answer(&mut shell, &call, &mut on_event).await;
-                request.messages.push(Message::Tool {
-                    call_id: call.id,
-                    content,
-                });
+                push(
+                    &mut request,
+                    &mut recorder,
+                    &mut on_event,
+                    Message::Tool {
+                        call_id: call.id,
+                        content,
+                    },
+                );
                 // The calls after a `finish` are not run.
                 if let Some(finished) = finish.take() {
                     return finished;
@@ -283,13 +504,33 @@ pub async fn run(
             .unwrap_or_else(|| (Outcome::BudgetExhausted, meter.out_of_wall_time())),
     };
 
-    RunResult {
+    let result = RunResult {
         outcome,
         reason,
         turns,
         usage,
+        session: session_id,
         transcript: request.messages,
+    };
+    if let Some(session) = recorder.session.as_deref_mut()
+        && let Err(error) = session.end(&result)
+    {
+        on_event(Event::Warning(format!(
+            "the end of the run could not be recorded in the session: {error}"
+        )));
     }
+    result
+}
+
+/// Add `message` to the conversation and to the session.
+fn push(
+    request: &mut ModelRequest,
+    recorder: &mut Recorder<'_>,
+    on_event: &mut (impl FnMut(Event) + Send),
+    message: Message,
+) {
+    recorder.append(&message, on_event);
+    request.messages.push(message);
 }
 
 fn bash_tool() -> ToolDefinition {
