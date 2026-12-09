@@ -42,13 +42,13 @@ or `arguments_raw`).
 
 **Acceptance:**
 
-- [ ] 1.1 Every scenario of these `sessions` requirements has a passing test: Where sessions live, Session ids, What a session holds, Writing a session, The transcript format, Reading a transcript, One process per session. "Killed in the middle" and "After a kill" are simulated by dropping a handle without `end`.
-- [ ] 1.2 A transcript with system, user, assistant (text only, tool calls only, both) and tool messages, and a call with invalid arguments, round-trips equal through `messages.jsonl`
-- [ ] 1.3 `open` refuses `../../etc`, an uppercase UUID and a UUIDv4 before touching the file system; a second `open` of a held session fails with "in use", in both adapters; the hold is free again after the first handle drops
-- [ ] 1.4 On Unix, the session directory is 0700 and every file in it 0600; replacing `messages.jsonl` and `meta.json` leaves no temporary files behind
-- [ ] 1.5 `Dirs::sessions_dir` covers `XDG_STATE_HOME` set, empty and unset, and `HOME` unset
-- [ ] 1.6 The time formatting choice is recorded in design.md
-- [ ] 1.7 The checks pass
+- [x] 1.1 Every scenario of these `sessions` requirements has a passing test: Where sessions live, Session ids, What a session holds, Writing a session, The transcript format, Reading a transcript, One process per session. "Killed in the middle" and "After a kill" are simulated by dropping a handle without `end`.
+- [x] 1.2 A transcript with system, user, assistant (text only, tool calls only, both) and tool messages, and a call with invalid arguments, round-trips equal through `messages.jsonl`
+- [x] 1.3 `open` refuses `../../etc`, an uppercase UUID and a UUIDv4 before touching the file system; a second `open` of a held session fails with "in use", in both adapters; the hold is free again after the first handle drops
+- [x] 1.4 On Unix, the session directory is 0700 and every file in it 0600; replacing `messages.jsonl` and `meta.json` leaves no temporary files behind
+- [x] 1.5 `Dirs::sessions_dir` covers `XDG_STATE_HOME` set, empty and unset, and `HOME` unset
+- [x] 1.6 The time formatting choice is recorded in design.md
+- [x] 1.7 The checks pass
 
 ## 2. Run and resume in a session <a id="v2-run-and-resume-in-a-session"></a>
 
