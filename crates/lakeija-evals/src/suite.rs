@@ -9,11 +9,13 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 use crate::attempt::{ModelSource, Plan, Record, attempt};
+use crate::summary::{HostTools, Summary, write_summary};
 
 /// Run every task x arm x repeat of `plan`, at most `plan.jobs` at a time.
 /// Each record is appended to `out/results.jsonl` and its transcript written
 /// to `out/transcripts/` as the attempt ends; `on_done` sees it then. Returns
-/// the records in plan order.
+/// the records in plan order. At the end `summary.json` and `summary.md` are
+/// written to `out`.
 pub async fn run_suite(
     plan: Arc<Plan>,
     models: Arc<dyn ModelSource>,
@@ -88,5 +90,7 @@ pub async fn run_suite(
         return Err(error);
     }
     records.sort_by_key(|(at, _)| *at);
-    Ok(records.into_iter().map(|(_, record)| record).collect())
+    let records: Vec<Record> = records.into_iter().map(|(_, record)| record).collect();
+    write_summary(out, &Summary::build(&records, HostTools::detect()))?;
+    Ok(records)
 }

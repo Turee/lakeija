@@ -16,6 +16,7 @@ name = "lakeija-evals"
 path = "src/main.rs"
 
 [dependencies]
+async-trait.workspace = true
 clap.workspace = true
 lakeija-agent.workspace = true
 lakeija-config.workspace = true

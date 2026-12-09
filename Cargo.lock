@@ -1370,6 +1370,7 @@ dependencies = [
 name = "lakeija-evals"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "clap",
  "lakeija-agent",
  "lakeija-config",
