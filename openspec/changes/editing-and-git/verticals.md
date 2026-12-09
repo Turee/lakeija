@@ -15,12 +15,12 @@ takes time. The git track then follows on the same branch, or in a change of its
 
 | # | Vertical | Issue | Type | Tier | Verified with | Blocked by | Delivers |
 |---|----------|-------|------|------|---------------|------------|----------|
-| 1 | .git guard at any depth | TBD | AFK | easy | shell integration tests | - | nested `.git` read-only, through symlinks too; no new `.git` anywhere (#18) |
-| 2 | Host context in the shell port | TBD | AFK | medium | shell integration tests | 1 | `HostCommand::run_in` with `cwd` and `ShellFiles`, the bridge passes them, writes guarded |
-| 3 | apply-patch | TBD | AFK | medium | unit tests of parser and planner, shell integration tests | 2 | `apply-patch` / `apply_patch`: format, matching, all-or-nothing, path rules, errors |
-| 4 | apply-patch in the run, prompt and README | TBD | AFK | easy | agent loop tests, review of the README | 3 | the run registers `apply-patch` / `apply_patch`, the prompt teaches it, README documents it |
-| 5 | git in a jail | TBD | AFK | hard | shell integration tests on temp repositories, CI run | 2 | `git` in bubblewrap: reads work, writes change nothing, escapes stay jailed, unavailable said plainly; dev shell and CI |
-| 6 | git in the run, prompt and README | TBD | AFK | easy | agent loop tests, review of the README | 4, 5 | the run registers `git`, the prompt names it, README documents the jail and its requirements |
+| 1 | .git guard at any depth | #27 | AFK | easy | shell integration tests | - | nested `.git` read-only, through symlinks too; no new `.git` anywhere (#18) |
+| 2 | Host context in the shell port | #28 | AFK | medium | shell integration tests | 1 | `HostCommand::run_in` with `cwd` and `ShellFiles`, the bridge passes them, writes guarded |
+| 3 | apply-patch | #29 | AFK | medium | unit tests of parser and planner, shell integration tests | 2 | `apply-patch` / `apply_patch`: format, matching, all-or-nothing, path rules, errors |
+| 4 | apply-patch in the run, prompt and README | #30 | AFK | easy | agent loop tests, review of the README | 3 | the run registers `apply-patch` / `apply_patch`, the prompt teaches it, README documents it |
+| 5 | git in a jail | #31 | AFK | hard | shell integration tests on temp repositories, CI run | 2 | `git` in bubblewrap: reads work, writes change nothing, escapes stay jailed, unavailable said plainly; dev shell and CI |
+| 6 | git in the run, prompt and README | #32 | AFK | easy | agent loop tests, review of the README | 4, 5 | the run registers `git`, the prompt names it, README documents the jail and its requirements |
 
 ## 1. .git guard at any depth <a id="v1-git-guard-at-any-depth"></a>
 
@@ -28,7 +28,7 @@ takes time. The git track then follows on the same branch, or in a change of its
 - **Tier:** easy - a one-function change in `GitGuardFs`, along the pattern of the existing root check.
 - **Verified with:** integration tests in `crates/lakeija-agent/tests/shell.rs`
 - **Blocked by:** None
-- **Issue:** TBD
+- **Issue:** #27
 - **Specs:** shell: .git is read-only
 - **Human step:** None
 
@@ -49,7 +49,7 @@ them, and creating a `.git` anywhere. Reads still pass through. Closes #18.
 - **Tier:** medium - a small public API addition and an adapter mapping, with the port rule (no bashkit types) to keep.
 - **Verified with:** integration tests in `crates/lakeija-agent/tests/shell.rs` with a test host command
 - **Blocked by:** 1 (same file, `bashkit_shell.rs`)
-- **Issue:** TBD
+- **Issue:** #28
 - **Specs:** shell: Host commands see the working directory and files
 - **Human step:** None
 
@@ -73,7 +73,7 @@ mounts and the guard (`is_protected`).
 - **Tier:** medium - a well-specified format, but matching, all-or-nothing writes and the error texts take care.
 - **Verified with:** unit tests of the parser and planner in `apply_patch.rs`; integration tests through `BashkitShell` with heredocs in `crates/lakeija-agent/tests/apply_patch.rs`
 - **Blocked by:** 2
-- **Issue:** TBD
+- **Issue:** #29
 - **Specs:** apply-patch: all requirements
 - **Human step:** None
 
@@ -100,7 +100,7 @@ missing patch print the format.
 - **Tier:** easy - registration in one place, prompt text and docs, along existing patterns.
 - **Verified with:** tests in `crates/lakeija-agent/tests/agent_loop.rs`; review of the README against the shipped command
 - **Blocked by:** 3
-- **Issue:** TBD
+- **Issue:** #30
 - **Specs:** agent-loop: The system prompt and the brief (its `apply-patch` part), The run's own commands (its `apply-patch` part)
 - **Human step:** None
 
@@ -121,7 +121,7 @@ The README documents the command with an example, next to bashkit's `patch`.
 - **Tier:** hard - process isolation: the jail's binds across distributions, worktree gitdirs, the clean environment, kill on timeout, and a fail-closed probe.
 - **Verified with:** integration tests through `BashkitShell` on temp repositories in `crates/lakeija-agent/tests/git.rs`; the CI run on the pushed branch
 - **Blocked by:** 2
-- **Issue:** TBD
+- **Issue:** #31
 - **Specs:** git: all requirements; shell: No network and no host processes
 - **Human step:** None
 
@@ -149,7 +149,7 @@ CI lifts the AppArmor userns restriction before the tests.
 - **Tier:** easy - registration and text, along the pattern vertical 4 sets.
 - **Verified with:** tests in `crates/lakeija-agent/tests/agent_loop.rs`; review of the README against the shipped command
 - **Blocked by:** 4 (same prompt and registration code), 5
-- **Issue:** TBD
+- **Issue:** #32
 - **Specs:** agent-loop: The system prompt and the brief (its `git` part), The run's own commands (its `git` part)
 - **Human step:** None
 
