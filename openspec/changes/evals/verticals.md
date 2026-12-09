@@ -145,10 +145,10 @@ each one without a model.
 
 **Acceptance:**
 
-- [ ] 5.1 Both scenarios of Every task proves itself pass for all ten tasks, and the `ask` task's check passes on the untouched fixture with outcome `ask` and fails with outcome `done`
-- [ ] 5.2 Each check accepts a second, differently written correct solution (kept in the test, not in the task), for at least `rename-helper`, `log-report` and `new-script`
-- [ ] 5.3 No brief names `apply-patch`, `finish` or a solution step; each brief and task is written fresh (nothing copied from another repository or benchmark)
-- [ ] 5.4 Every task loads through the loader of vertical 2, and its budgets are modest (at most 80 turns and 30 minutes)
+- [x] 5.1 Both scenarios of Every task proves itself pass for all ten tasks, and the `ask` task's check passes on the untouched fixture with outcome `ask` and fails with outcome `done`
+- [x] 5.2 Each check accepts a second, differently written correct solution (kept in the test, not in the task), for at least `rename-helper`, `log-report` and `new-script`
+- [x] 5.3 No brief names `apply-patch`, `finish` or a solution step; each brief and task is written fresh (nothing copied from another repository or benchmark)
+- [x] 5.4 Every task loads through the loader of vertical 2, and its budgets are modest (at most 80 turns and 30 minutes)
 
 ## 6. README: evals <a id="v6-readme-evals"></a>
 
