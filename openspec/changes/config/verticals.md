@@ -112,10 +112,10 @@ timeout budget, naming both keys; `lakeija run` passes the commands into the run
 
 **Acceptance:**
 
-- [ ] 4.1 The CLI test where `lakeija.json` registers a command the endpoint calls by name, and the endpoint's next request holds the process's output
-- [ ] 4.2 The CLI test where `lakeija.json` registers `ls` exits 3 with no request sent and stderr naming `lakeija.json`, `commands.ls` and the collision; config tests cover `cd`, `make` and `finish`, and accept `cc`
-- [ ] 4.3 An over-long `timeout_secs` fails loading, naming `commands.<name>.timeout_secs` and the command timeout budget
-- [ ] 4.4 The checks pass
+- [x] 4.1 The CLI test where `lakeija.json` registers a command the endpoint calls by name, and the endpoint's next request holds the process's output
+- [x] 4.2 The CLI test where `lakeija.json` registers `ls` exits 3 with no request sent and stderr naming `lakeija.json`, `commands.ls` and the collision; config tests cover `cd`, `make` and `finish`, and accept `cc`
+- [x] 4.3 An over-long `timeout_secs` fails loading, naming `commands.<name>.timeout_secs` and the command timeout budget
+- [x] 4.4 The checks pass
 
 ## 5. README <a id="v5-readme"></a>
 

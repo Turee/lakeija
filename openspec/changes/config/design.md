@@ -85,7 +85,7 @@ schema says `minimum: 1`.
   "commands": {
     "tests": { "argv": ["cargo", "test"], "description": "Run the tests; pass a name to filter", "timeout_secs": 900 }
   },
-  "budgets": { "max_turns": 300, "max_tokens": 5000000 }
+  "budgets": { "max_turns": 300, "max_tokens": 5000000, "command_timeout_secs": 900 }
 }
 ```
 
