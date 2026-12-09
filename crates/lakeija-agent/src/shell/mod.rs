@@ -9,7 +9,7 @@ mod bashkit_shell;
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 
@@ -107,6 +107,9 @@ pub struct ShellSettings {
     pub brief: String,
     /// The wall-clock limit of one command.
     pub timeout: Duration,
+    /// When the shell's time is up: a command running then is stopped, and no
+    /// further one runs.
+    pub deadline: Option<Instant>,
     /// The most bytes of stdout and stderr together one command passes on.
     pub output_budget: usize,
     /// Commands the host provides.
@@ -142,6 +145,7 @@ impl ShellSettings {
             project_dir: project_dir.into(),
             brief: brief.into(),
             timeout: DEFAULT_TIMEOUT,
+            deadline: None,
             output_budget: DEFAULT_OUTPUT_BUDGET,
             host_commands: Vec::new(),
             task_files: Vec::new(),

@@ -159,6 +159,7 @@ pub async fn run(
     };
     let shell_settings = ShellSettings {
         timeout: settings.shell.timeout,
+        deadline: meter.deadline(),
         output_budget: settings.shell.output_budget,
         host_commands,
         task_files: vec![budget_file],

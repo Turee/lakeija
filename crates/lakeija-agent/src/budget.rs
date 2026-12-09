@@ -40,6 +40,14 @@ impl BudgetMeter {
         }
     }
 
+    /// When the wall-time budget runs out; `None` if that is too far off to
+    /// name.
+    pub(crate) fn deadline(&self) -> Option<std::time::Instant> {
+        self.start
+            .checked_add(self.max_wall_time)
+            .map(Instant::into_std)
+    }
+
     /// Count one model request.
     pub(crate) fn start_turn(&self) {
         let mut used = self.used();

@@ -402,6 +402,23 @@ async fn timeout() {
     assert_eq!(shell.run("echo ok").await.stdout, "ok\n");
 }
 
+#[tokio::test]
+async fn timeout_of_a_busy_loop() {
+    let fx = fixture();
+    let mut settings = ShellSettings::new(&fx.project, "brief");
+    settings.timeout = Duration::from_secs(1);
+    let mut shell = shell_with(settings).await;
+    let start = std::time::Instant::now();
+    let result = shell
+        .run("while true; do while true; do :; done; done")
+        .await;
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(3), "{took:?}");
+    assert_eq!(result.exit_code, 124, "{result:?}");
+    assert!(result.stderr.contains("timeout"), "{result:?}");
+    assert_eq!(shell.run("echo ok").await.stdout, "ok\n");
+}
+
 #[test]
 fn the_default_timeout_is_ten_minutes() {
     let settings = ShellSettings::new("/nowhere", "brief");
