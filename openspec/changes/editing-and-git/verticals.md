@@ -168,6 +168,6 @@ reading history with git writes not allowed. The README covers:
 
 **Acceptance:**
 
-- [ ] 6.1 The first request's system prompt names `git` for reading history and says git writes are not allowed
-- [ ] 6.2 A host command named `git` given by the embedding host replaces the run's own
-- [ ] 6.3 The README documents `git`, the jail's guarantees, its requirements and its limits (containers answer 126, outside alternates are not bound), and no longer says git is only planned
+- [x] 6.1 The first request's system prompt names `git` for reading history and says git writes are not allowed
+- [x] 6.2 A host command named `git` given by the embedding host replaces the run's own
+- [x] 6.3 The README documents `git`, the jail's guarantees, its requirements and its limits (containers answer 126, outside alternates are not bound), and no longer says git is only planned
