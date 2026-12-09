@@ -1,16 +1,16 @@
 ## ADDED Requirements
 
-### Requirement: Host commands see the working directory and files
+### Requirement: Host commands reach the shell's files
 
-A host command SHALL be given, besides its arguments and stdin, the shell's working directory
-and access to the shell's file system (read, write, remove, make directories, check a path) in
-lakeija's own types. Writes made that way SHALL pass the same guards as the shell's own
-commands. A host command using only its arguments and stdin SHALL keep working unchanged.
+A host command SHALL be given, besides its working directory, access to the shell's file system
+(read, write, remove, make directories, check a path) in lakeija's own types. Writes made that
+way SHALL pass the same mounts and guards as the shell's own commands. A host command using only
+its arguments and stdin SHALL keep working unchanged.
 
-#### Scenario: A host command sees the working directory and files
+#### Scenario: A host command reads a file after cd
 
-- **WHEN** a host command that prints its working directory and the content of `a.txt` is registered, and the shell runs `cd src && <command>`
-- **THEN** it prints `/work/src` and the content of `src/a.txt`
+- **WHEN** a host command that prints the content of `a.txt` relative to its working directory is registered, and the shell runs `cd src && <command>`
+- **THEN** it prints the content of `src/a.txt`
 
 #### Scenario: A host command's write into .git is refused
 
@@ -59,11 +59,17 @@ given or after its parent's symlinks are resolved. Reads SHALL pass through.
 
 ### Requirement: No network and no host processes
 
-The shell SHALL NOT give the model network access or a way to start host processes, with one
-exception: the `git` command, which runs the host's git inside a read-only jail with no network
-(the `git` capability). bashkit's virtual `git` SHALL NOT be enabled.
+The shell SHALL NOT give the model network access. The only host processes the model can start
+SHALL be the run's registered commands and the `git` command, which runs the host's git inside a
+read-only jail with no network (the `git` capability); no other command, builtin or file in the
+shell starts one. bashkit's virtual `git` SHALL NOT be enabled.
 
 #### Scenario: Network is refused
 
 - **WHEN** the shell runs `curl https://example.com`
 - **THEN** the exit code is not 0
+
+#### Scenario: No other way to the host
+
+- **WHEN** a run has no registered commands and the shell runs `bash -c 'cargo --version'` and `exec /bin/ls`
+- **THEN** neither starts a host process (`bash -c` runs the virtual bash, where `cargo` is not found; `exec /bin/ls` runs the shell's own `ls`)

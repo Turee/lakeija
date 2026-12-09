@@ -50,7 +50,7 @@ them, and creating a `.git` anywhere. Reads still pass through. Closes #18.
 - **Verified with:** integration tests in `crates/lakeija-agent/tests/shell.rs` with a test host command
 - **Blocked by:** 1 (same file, `bashkit_shell.rs`)
 - **Issue:** #28
-- **Specs:** shell: Host commands see the working directory and files
+- **Specs:** shell: Host commands reach the shell's files
 - **Human step:** None
 
 `HostCommand::run_in` and `HostContext` (with `cwd()`) came in with the config change. This
@@ -74,7 +74,7 @@ mounts and the guard (`is_protected`).
 - **Verified with:** unit tests of the parser and planner in `apply_patch.rs`; integration tests through `BashkitShell` with heredocs in `crates/lakeija-agent/tests/apply_patch.rs`
 - **Blocked by:** 2
 - **Issue:** #29
-- **Specs:** apply-patch: all requirements
+- **Specs:** apply-patch: all requirements; registered-commands: No shadowing (`apply_patch` reserved)
 - **Human step:** None
 
 The `apply-patch` host command and its second name `apply_patch`. Each is a public type that a

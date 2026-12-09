@@ -42,11 +42,12 @@ It also closes issue #18: a nested `.git` is writable from the shell today.
 
 ### Modified Capabilities
 
-- `shell`: `.git is read-only` extends to any depth. `No network and no host processes` gains
-  the jailed git as its one exception. A new requirement gives host commands the working
-  directory and file access.
+- `shell`: `.git is read-only` extends to any depth. `No network and no host processes` adds
+  the jailed git next to the registered commands. A new requirement gives host commands access
+  to the shell's files; config already gave them the working directory.
 - `agent-loop`: `The system prompt and the brief` names `apply-patch` and `git`. A new
   requirement registers them in the run.
+- `registered-commands`: `No shadowing` reserves `apply_patch` as well.
 
 ## Impact
 
