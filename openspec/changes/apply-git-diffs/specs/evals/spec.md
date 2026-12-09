@@ -4,9 +4,9 @@
 
 In both arms the harness SHALL record each call of `apply-patch`, `apply_patch` or `git apply`:
 its exit code, first stderr line on a failure, the files named (by apply-patch's parser), format
-(`git-diff`, `envelope`, `none`) and name. A failed call SHALL count as recovered when a later
-call succeeds on a file it named. Each attempt SHALL record calls, failures, recoveries and
-failure lines, in total and per format.
+(`git-diff`, `envelope`, `none`), name, and fuzzy hunks (its `fuzzy` lines). A failed call SHALL
+count as recovered when a later call succeeds on a file it named. Each attempt SHALL record
+calls, failures, recoveries, fuzzy hunks and failure lines, in total and per format.
 
 #### Scenario: A failed patch then a good one
 
@@ -17,6 +17,11 @@ failure lines, in total and per format.
 
 - **WHEN** a scripted model runs an envelope `apply-patch` on `a.txt` that fails, then `git apply` with a git diff on `a.txt` that applies
 - **THEN** the record has 2 patch calls, 1 failure, 1 recovered; the first call is `envelope` via `apply-patch`, the second `git-diff` via `git apply`; and the per-format counts are 1 call and 1 failure for `envelope`, and 1 call for `git-diff`
+
+#### Scenario: Fuzzy hunks are counted
+
+- **WHEN** a scripted model's `apply-patch` applies a git diff with one hunk through the one-context-line-off tolerance
+- **THEN** the record has 1 patch call with 1 fuzzy hunk, and the `git-diff` counts show 1 fuzzy hunk
 
 #### Scenario: git apply in the baseline arm
 
@@ -30,7 +35,8 @@ The summary SHALL hold:
 - per model and arm:
   - the pass rate;
   - the mean turns, tokens and wall time;
-  - patch calls, with the failure and recovery rates, in total and per patch format;
+  - patch calls, with the failure and recovery rates and fuzzy hunks, in total and per patch
+    format;
   - not-found commands per attempt;
   - the ten most frequent failures by first word and stderr line.
 

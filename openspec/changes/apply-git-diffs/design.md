@@ -1,7 +1,11 @@
 ## Approval
 
-- **Plan approval:** Pending
-- **Reviewed commit:** -
+- **Plan approval:** project orchestrator (in the operator's place), 2026-12-09: "plan APPROVED
+  at 9ea600a by the project orchestrator (2026-12-09), all five verticals, tiers and models as
+  you set them". It came with two notes to fold in without a second review: input without a
+  diff fails with exit 1 and one message showing the smallest valid git diff; and fuzzy hunks
+  report themselves on stdout, and the evals count them. Both are folded in below (decision 9).
+- **Reviewed commit:** 9ea600a
 
 ## Context
 
@@ -153,6 +157,15 @@ replaced by it, so a git diff's files count for recoveries.
 records a call and delegates; for everything else it just delegates. The evals register it in
 the host commands, replacing the run's `git` as host commands do. `PatchStats` gains
 per-format counts, shown in the summary's patch table.
+
+### 9. No patch is exit 1 with a minimal diff; fuzz reports itself (approval notes)
+
+Empty input, prose only, and file headers with no hunk and no file operation fail with exit 1.
+They print one message with the smallest valid git diff, so the model sees the shape to write.
+Parse errors in a real diff keep exit 2. `git apply` answers such input with 128, as git does.
+A hunk placed by the one-line-off tolerance adds `fuzzy <path> hunk <n> of <m>: <what>` to the
+report (stderr `warning: fuzzy ...` for `git apply`). The evals count those lines per call, so
+fuzz is visible to the model and in the #51 numbers.
 
 ## Test Seams
 

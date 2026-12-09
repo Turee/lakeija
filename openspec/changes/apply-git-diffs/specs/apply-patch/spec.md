@@ -57,17 +57,17 @@ changed. A parse error SHALL name the line of the patch and what was expected th
 - **WHEN** a hunk of `src/lib.rs` removes `let y = 2;` and the file has no such line
 - **THEN** stderr names `src/lib.rs`, `hunk 1 of 1`, quotes `let y = 2;` among the expected lines, and says nothing was changed
 
+
 #### Scenario: Not a patch
 
 - **WHEN** stdin holds `hello world` and no line of it is a diff header or `*** Begin Patch`
-- **THEN** the exit code is 2 and stderr says a patch is a git diff (`diff --git a/<path> b/<path>` or `--- a/<path>` and `+++ b/<path>`, then `@@` hunks) and that `apply-patch --help` shows the format
+- **THEN** the exit code is 1 and stderr shows a minimal git diff and points at `apply-patch --help` (see "Input without a patch")
 
 ### Requirement: Exit codes and help
 
 `apply-patch` SHALL exit 0 when the patch applied (or, with `--check`, would apply), 1 when it
-does not apply or a path is refused, and 2 when no patch was given or it does not parse. With
-no patch at all or with `--help`, it SHALL print a short description of both formats, the git
-diff first.
+does not apply, a path is refused, or the input holds no patch, and 2 when a patch does not
+parse. With `--help` it SHALL print a short description of both formats, the git diff first.
 
 #### Scenario: Help
 
@@ -199,9 +199,8 @@ the same file after such a line SHALL be a parse error naming that line.
 
 Text before the first file diff, between file diffs, and after the last hunk SHALL be ignored.
 This covers a commit message and `git format-patch`'s mail header and trailer, and a Markdown
-fence. A patch with no file diff at all SHALL be refused with exit 2. A hunk before any file
-header SHALL be refused with exit 2, saying the patch needs `--- a/<path>` and `+++ b/<path>`
-lines.
+fence. A hunk before any file header SHALL be refused with exit 2, saying the patch needs
+`--- a/<path>` and `+++ b/<path>` lines.
 
 #### Scenario: format-patch output
 
@@ -321,3 +320,42 @@ differs marked.
 
 - **WHEN** a git diff hunk of `a.txt` expects ` one`, `-two`, ` three` and the file holds `one\nTWO\nthree\n`
 - **THEN** stderr shows the file's lines 1 to 3 with their numbers and marks line 2 (`TWO`) as the first that differs from `two`
+
+### Requirement: Input without a patch
+
+Input that is neither an envelope nor holds a diff SHALL fail with exit 1 and change nothing:
+empty input, prose only, or file headers with no hunk and no file operation (no add, delete,
+rename or mode change). stderr SHALL hold one message showing the smallest valid git diff and
+pointing at `apply-patch --help`.
+
+#### Scenario: Empty input
+
+- **WHEN** the shell runs `apply-patch` with empty stdin and no argument
+- **THEN** the exit code is 1, stderr shows a minimal git diff (`--- a/<path>`, `+++ b/<path>`, an `@@` line, a `-` and a `+` line), and nothing changes
+
+#### Scenario: Prose only
+
+- **WHEN** stdin holds `here is my fix` and no line of it is a diff header or `*** Begin Patch`
+- **THEN** the exit code is 1, stderr shows the same minimal git diff, and nothing changes
+
+#### Scenario: Headers without hunks
+
+- **WHEN** stdin holds `--- a/x.txt` and `+++ b/x.txt` and nothing else, and `x.txt` exists
+- **THEN** the exit code is 1, stderr shows the same minimal git diff, and `x.txt` is unchanged
+
+### Requirement: Tolerated differences are reported
+
+When a hunk applies only through the one-context-line-off tolerance, the success report SHALL
+add a line `fuzzy <path> hunk <n> of <m>: <what was tolerated>`, naming the context line the file
+lacks or the file line the hunk lacks, with its line number. Exact and whitespace-forgiven
+matches SHALL add no such line.
+
+#### Scenario: A fuzzy hunk is named
+
+- **WHEN** the "A context line too many" hunk applies to `a.txt` as its only hunk
+- **THEN** stdout holds `M a.txt` and a line starting `fuzzy a.txt hunk 1 of 1:` that quotes `invented`
+
+#### Scenario: Exact hunks are quiet
+
+- **WHEN** a diff whose hunks all match exactly applies
+- **THEN** stdout holds no line starting `fuzzy `
