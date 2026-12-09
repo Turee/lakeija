@@ -59,24 +59,29 @@ patch SHALL come from stdin, `-`, or files relative to the working directory, ap
 - **WHEN** the shell runs `git apply` with a diff adding `.git/hooks/pre-commit`
 - **THEN** the exit code is 1, stderr says `.git` cannot be written, and nothing changes
 
-### Requirement: git apply options and answers
+### Requirement: git apply options
 
 `git apply` SHALL accept `--check` (write nothing), `-v`/`--verbose` (print the report), and
 `-p1`, `--recount`, `--unidiff-zero`, `--whitespace=<any>`, `--ignore-whitespace` and
 `--ignore-space-change` (no effect). Any other option SHALL exit 129, naming it and the options
-taken. It SHALL print nothing on success without `-v`, exit 1 when the patch does not apply and
-128 when it does not parse, with error lines starting `error: `. Outside `/work` it SHALL exit
-128 as every `git` call does.
-
-#### Scenario: git apply --check
-
-- **WHEN** the shell runs `git apply --check fix.diff` with a diff whose hunk does not match
-- **THEN** the exit code is 1, stderr starts with `error: ` and names the file and hunk, and no file changes
+taken.
 
 #### Scenario: Unsupported option
 
 - **WHEN** the shell runs `git apply --3way fix.diff`
 - **THEN** the exit code is 129, stderr names `--3way`, and no file changes
+
+### Requirement: git apply answers like git
+
+`git apply` SHALL print nothing on stdout on success without `-v`; `fuzzy` lines SHALL go to
+stderr as `warning: fuzzy ...`. It SHALL exit 1 when the patch does not apply and 128 when the
+input holds no patch or does not parse, with error lines starting `error: `. Outside `/work` it
+SHALL exit 128 as every `git` call does.
+
+#### Scenario: git apply --check
+
+- **WHEN** the shell runs `git apply --check fix.diff` with a diff whose hunk does not match
+- **THEN** the exit code is 1, stderr starts with `error: ` and names the file and hunk, and no file changes
 
 #### Scenario: Verbose
 
