@@ -116,13 +116,16 @@ in this order, the first match named in the error:
 2. bash reserved words (`if`, `then`, `function`, `[[`, `time`, ...) ("a bash reserved word");
 3. bash builtins - the full GNU bash builtin list, written into the code ("a bash builtin");
 4. every name the bashkit instance dispatches: `Bash::builtin_names()` on an instance built with
-   the run's own builder settings, computed in the adapter ("a command the shell provides");
-5. the POSIX.1-2017 utility list, written into the code ("a standard command") - this catches
-   `make`, `cc`, `man` and others bashkit lacks but the model knows.
-Lists 1-3 and 5 are constants in `lakeija-agent` (not in the adapter); list 4 comes from the
-adapter, so a bashkit upgrade that adds commands extends the check by itself. *Alternative:*
-only builtins and bashkit's names - `make` would pass, and a project's `make` that runs
-something else would surprise the model; the operator's rule says never shadow.
+   the run's own builder settings, computed in the adapter ("a command the shell provides";
+   bashkit 0.23.0 includes `make` here).
+Lists 1-3 are plain constants in `lakeija-agent` (not in the adapter); list 4 comes from the
+adapter, so a bashkit upgrade that adds commands extends the check by itself. List 1 stays a
+single constant that is easy to change: `git` is reserved for now, but how git is provided is
+with the operator (a built-in jailed git, or a git the user registers in `lakeija.json`), and the
+second outcome would lift that reservation. A standard utility the shell lacks (`cc`, `man`)
+shadows nothing and may be registered: a project's real `cc` gives the model what its training
+expects. *Alternative (dropped in review):* also reject the POSIX.1-2017 utility list - it
+replaces nothing the shell has, so it is not shadowing.
 
 **Extra arguments: yes.** `tests some_file` is the common use. The call's arguments are appended
 to `argv` as separate entries (`Command::new(argv[0]).args(&argv[1..]).args(call_args)`), never
@@ -202,7 +205,7 @@ prints `serde_json::to_string_pretty` of the schema. Help text of `run` names th
 2. **Schema** - generated vs checked-in files; `examples/*.json` validated with `jsonschema` and
    loaded with the loader.
 3. **Reserved names** (`lakeija-agent`) - `shadowed()` on a name from each list (`finish`,
-   `apply-patch`, `if`, `cd`, `grep`, `make`) and on an allowed name (`tests`).
+   `apply-patch`, `git`, `if`, `cd`, `grep`, `make`) and on allowed names (`tests`, `cc`).
 4. **Registered command over the real shell** (`lakeija-agent`, `BashkitShell` on a temp
    project) - real processes (`sh`, `printf`, `wc`, `pwd`, `seq`, `sleep`, `env`): output,
    stderr, exit code, argument passing, stdin, cwd after `cd`, env without `LAKEIJA_*`, spawn
@@ -237,13 +240,12 @@ Tests that start host processes use only POSIX tools present in the Nix dev shel
   the check follows; a name that becomes reserved makes an existing `lakeija.json` fail to load
   with a clear error.
 - [Token budget counts repeated input] -> stated in the README; the reason names what was used.
-- [The POSIX list rejects some names a project might like (`make`, `cc`)] -> the error says
-  which list; the project picks another name (`build`, `mk`).
+- [A project registers a standard utility the shell lacks (`cc`) as something else] -> accepted:
+  it shadows nothing in the shell; the description in the prompt says what it does.
 - [Merge conflicts with editing-and-git] -> touch points kept small: one defaulted trait method,
   two `ShellSettings`/`ShellOptions` fields, the prompt built by one function.
 
 ## Open Questions
 
-None blocking. For the reviewer: (1) defaults of 20 M tokens and 4 h wall time; (2) the POSIX
-utility list as part of the shadowing rule (rejects `make`); (3) one `model` in the home config
-rather than named profiles.
+None. Settled in review: 20 M tokens and 4 h are the defaults; one `model` in the home config,
+no profiles; no POSIX utility list in the shadowing rule.
