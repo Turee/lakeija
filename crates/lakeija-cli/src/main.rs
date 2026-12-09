@@ -12,10 +12,11 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::error::ErrorKind;
-use clap::{Args, CommandFactory, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use lakeija_agent::model::Usage;
 use lakeija_agent::model::openai::OpenAiChat;
 use lakeija_agent::{Event, Outcome, RunResult, RunSettings};
+use lakeija_config::{Dirs, ModelSettings};
 
 /// A small coding agent that works through a virtual bash.
 #[derive(Parser)]
@@ -30,12 +31,28 @@ enum Command {
     /// Run the agent on a project until the task ends.
     ///
     /// The model comes from LAKEIJA_BASE_URL, LAKEIJA_MODEL and, if the
-    /// endpoint needs one, LAKEIJA_API_KEY. The result is printed on stdout
-    /// as JSON, progress on stderr.
+    /// endpoint needs one, LAKEIJA_API_KEY, or from `model` in the home
+    /// config, $XDG_CONFIG_HOME/lakeija/config.json
+    /// (~/.config/lakeija/config.json). Budgets come from LAKEIJA_*
+    /// variables, lakeija.json in the project directory or the home config.
+    /// The result is printed on stdout as JSON, progress on stderr.
     ///
-    /// Exit codes: 0 done, 1 failed, 2 usage error, 3 error (model failure or
-    /// missing settings), 4 ask, 5 budget_exhausted.
+    /// Exit codes: 0 done, 1 failed, 2 usage error, 3 error (model failure,
+    /// missing settings or a config error), 4 ask, 5 budget_exhausted.
     Run(RunArgs),
+    /// Print the JSON Schema of a config file.
+    Schema {
+        /// Which file.
+        file: ConfigFile,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ConfigFile {
+    /// The home config, config.json.
+    Home,
+    /// The project config, lakeija.json.
+    Project,
 }
 
 #[derive(Args)]
@@ -74,7 +91,10 @@ impl RunArgs {
 #[tokio::main]
 async fn main() -> ExitCode {
     // clap exits with 2 on a usage error by itself.
-    let Command::Run(args) = Cli::parse().command;
+    let args = match Cli::parse().command {
+        Command::Run(args) => args,
+        Command::Schema { file } => return print_schema(file),
+    };
     let brief = match args.read_brief() {
         Ok(brief) => brief,
         Err((kind, message)) => usage_error(kind, message),
@@ -89,6 +109,17 @@ async fn main() -> ExitCode {
         let _ = writeln!(io::stdout(), "{json}");
     }
     exit_code(result.outcome)
+}
+
+fn print_schema(file: ConfigFile) -> ExitCode {
+    let schema = match file {
+        ConfigFile::Home => lakeija_config::home_schema(),
+        ConfigFile::Project => lakeija_config::project_schema(),
+    };
+    match writeln!(io::stdout(), "{schema:#}") {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
 }
 
 /// Report a usage error of `run` the way clap does, and exit with 2.
@@ -107,15 +138,24 @@ async fn run(brief: &str, project_dir: PathBuf) -> RunResult {
     let env: HashMap<String, String> = std::env::vars_os()
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
         .collect();
-    let settings = match lakeija_config::resolve_model(&env) {
-        Ok(settings) => settings,
+    let config = match lakeija_config::load(&env, &Dirs::from_env(&env), &project_dir) {
+        Ok(config) => config,
         Err(error) => return not_started(error.to_string()),
     };
-    let model = match OpenAiChat::new(&settings.base_url, settings.model, settings.api_key) {
+    let ModelSettings {
+        base_url,
+        model,
+        api_key,
+    } = config.model;
+    let model = match OpenAiChat::new(&base_url, model, api_key) {
         Ok(model) => model,
         Err(error) => return not_started(error.to_string()),
     };
-    lakeija_agent::run(brief, &model, RunSettings::new(project_dir), show).await
+    let mut settings = RunSettings::new(project_dir);
+    settings.max_turns = config.budgets.max_turns;
+    settings.shell.timeout = config.budgets.command_timeout;
+    settings.shell.output_budget = config.budgets.output_budget_bytes;
+    lakeija_agent::run(brief, &model, settings, show).await
 }
 
 /// The result of a run that failed before its first turn.

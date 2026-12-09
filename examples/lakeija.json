@@ -1,0 +1,11 @@
+{
+  "$schema": "https://raw.githubusercontent.com/Turee/lakeija/main/schemas/lakeija.schema.json",
+  "commands": {
+    "tests": {
+      "argv": ["cargo", "test"],
+      "description": "Run the tests; pass a name to filter",
+      "timeout_secs": 900
+    }
+  },
+  "budgets": { "max_turns": 300, "max_tokens": 5000000 }
+}

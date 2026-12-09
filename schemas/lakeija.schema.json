@@ -1,0 +1,137 @@
+{
+  "$defs": {
+    "BudgetKeys": {
+      "additionalProperties": false,
+      "description": "The limits of a run.",
+      "properties": {
+        "command_timeout_secs": {
+          "description": "The longest one command takes, in seconds.",
+          "format": "uint64",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_tokens": {
+          "description": "The most input and output tokens of a run, together.",
+          "format": "uint64",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_turns": {
+          "description": "The most model requests of a run.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_wall_time_secs": {
+          "description": "The longest a run takes, in seconds.",
+          "format": "uint64",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "output_budget_bytes": {
+          "description": "The most output one command passes on, in bytes.",
+          "format": "uint64",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "CommandKeys": {
+      "additionalProperties": false,
+      "description": "A command the model can call by its name.",
+      "properties": {
+        "argv": {
+          "description": "The program and its first arguments.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "description": {
+          "description": "What the command does, for the model.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "output_budget_bytes": {
+          "description": "The most output the command passes on, in bytes.",
+          "format": "uint64",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "timeout_secs": {
+          "description": "The longest the command takes, in seconds.",
+          "format": "uint64",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "argv"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "lakeija's project config: lakeija.json.",
+  "properties": {
+    "$schema": {
+      "description": "The JSON Schema of this file, for editors. lakeija ignores it.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "budgets": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BudgetKeys"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The project's budgets."
+    },
+    "commands": {
+      "additionalProperties": {
+        "$ref": "#/$defs/CommandKeys"
+      },
+      "description": "The project's commands, by name.",
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*$"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    }
+  },
+  "title": "ProjectConfig",
+  "type": "object"
+}

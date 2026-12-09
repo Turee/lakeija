@@ -323,6 +323,7 @@ fn not_configured() {
     assert_eq!(output.status.code(), Some(3), "{output:?}");
     assert_eq!(result(&output)["outcome"], "error");
     assert!(text(&output.stderr).contains("LAKEIJA_BASE_URL"));
+    assert!(text(&output.stderr).contains("model.base_url"));
     assert!(!text(&output.stderr).contains("LAKEIJA_MODEL"));
 }
 
@@ -345,4 +346,107 @@ async fn a_model_failure_is_an_error() {
     assert!(text(&output.stderr).contains("HTTP 400"), "{output:?}");
     let requests = server.received_requests().await.unwrap();
     assert_eq!(requests[0].headers["authorization"], "Bearer test-key");
+}
+
+#[tokio::test]
+async fn budget_from_the_project_file() {
+    let idle = json!({ "role": "assistant", "content": "hm" });
+    let server = endpoint(vec![idle.clone(), idle.clone(), idle]).await;
+    let project = tempfile::tempdir().unwrap();
+    std::fs::write(
+        project.path().join("lakeija.json"),
+        r#"{"budgets": {"max_turns": 2}}"#,
+    )
+    .unwrap();
+
+    let output = output(
+        lakeija_run(&server).current_dir(project.path()).arg("task"),
+        "",
+    );
+
+    assert_eq!(output.status.code(), Some(5), "{output:?}");
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn model_and_shell_budgets_from_the_home_config() {
+    let server = endpoint(vec![
+        bash("seq 1 1000"),
+        bash("sleep 30"),
+        bash("finish done ok"),
+    ])
+    .await;
+    let config_home = tempfile::tempdir().unwrap();
+    std::fs::create_dir(config_home.path().join("lakeija")).unwrap();
+    let config = json!({
+        "model": { "base_url": format!("{}/v1", server.uri()), "model": "home-model" },
+        "budgets": { "output_budget_bytes": 100, "command_timeout_secs": 1 },
+    });
+    std::fs::write(
+        config_home.path().join("lakeija/config.json"),
+        config.to_string(),
+    )
+    .unwrap();
+    let project = tempfile::tempdir().unwrap();
+
+    let output = output(
+        bare_lakeija()
+            .env("XDG_CONFIG_HOME", config_home.path())
+            .current_dir(project.path())
+            .args(["run", "task"]),
+        "",
+    );
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let requests = server.received_requests().await.unwrap();
+    let last: Value = serde_json::from_slice(&requests[2].body).unwrap();
+    assert_eq!(last["model"], "home-model");
+    let results: Vec<&str> = last["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["role"] == "tool")
+        .map(|message| message["content"].as_str().unwrap())
+        .collect();
+    assert!(results[0].contains("bytes cut"), "{results:?}");
+    assert!(!results[1].ends_with("[exit 0]"), "{results:?}");
+}
+
+#[tokio::test]
+async fn a_config_error_ends_before_any_request() {
+    let server = endpoint(vec![]).await;
+    let project = tempfile::tempdir().unwrap();
+    std::fs::write(project.path().join("lakeija.json"), r#"{"model": {}}"#).unwrap();
+
+    let output = output(
+        lakeija_run(&server).current_dir(project.path()).arg("task"),
+        "",
+    );
+
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let result = result(&output);
+    assert_eq!(result["outcome"], "error");
+    let reason = result["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("lakeija.json") && reason.contains("model"),
+        "{reason}"
+    );
+    assert!(text(&output.stderr).contains(reason), "{output:?}");
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[test]
+fn printing_a_schema() {
+    for (which, properties) in [
+        ("home", ["model", "budgets"]),
+        ("project", ["commands", "budgets"]),
+    ] {
+        let output = output(bare_lakeija().args(["schema", which]), "");
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let schema: Value = serde_json::from_str(text(&output.stdout)).unwrap();
+        assert!(schema["$schema"].is_string());
+        for property in properties {
+            assert!(schema["properties"][property].is_object(), "{schema}");
+        }
+    }
 }

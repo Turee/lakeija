@@ -1,0 +1,120 @@
+{
+  "$defs": {
+    "BudgetKeys": {
+      "additionalProperties": false,
+      "description": "The limits of a run.",
+      "properties": {
+        "command_timeout_secs": {
+          "description": "The longest one command takes, in seconds.",
+          "format": "uint64",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_tokens": {
+          "description": "The most input and output tokens of a run, together.",
+          "format": "uint64",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_turns": {
+          "description": "The most model requests of a run.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_wall_time_secs": {
+          "description": "The longest a run takes, in seconds.",
+          "format": "uint64",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "output_budget_bytes": {
+          "description": "The most output one command passes on, in bytes.",
+          "format": "uint64",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ModelKeys": {
+      "additionalProperties": false,
+      "description": "An OpenAI-style chat completions endpoint.",
+      "properties": {
+        "api_key": {
+          "description": "The API key, if the endpoint needs one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "base_url": {
+          "description": "The endpoint's base URL.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "description": "The model id.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "lakeija's home config: config.json.",
+  "properties": {
+    "$schema": {
+      "description": "The JSON Schema of this file, for editors. lakeija ignores it.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "budgets": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BudgetKeys"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Default budgets for every project."
+    },
+    "model": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ModelKeys"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The model to talk to."
+    }
+  },
+  "title": "HomeConfig",
+  "type": "object"
+}
