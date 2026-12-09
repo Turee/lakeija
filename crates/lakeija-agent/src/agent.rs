@@ -561,8 +561,8 @@ fn push(
 fn bash_tool() -> ToolDefinition {
     ToolDefinition {
         name: BASH.into(),
-        description: "Run a command in the virtual bash. The working directory, variables and \
-                      functions carry over from one call to the next."
+        description: "Run a command in bash. The working directory, variables and functions \
+                      carry over from one call to the next."
             .into(),
         parameters: json!({
             "type": "object",
