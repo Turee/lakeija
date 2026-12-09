@@ -1,5 +1,5 @@
 //! The agent loop: ask the model, run what it asks for in the shell, repeat
-//! until it calls `finish`, the turns run out or the model fails.
+//! until it calls `finish`, a budget runs out or the model fails.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -8,17 +8,24 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::json;
 
+use crate::budget::BudgetMeter;
 use crate::finish::{Finish, FinishSlot};
 use crate::model::{
     Message, ModelClient, ModelRequest, ToolArguments, ToolCall, ToolDefinition, Usage,
 };
 use crate::shell::{
     BashkitShell, CommandResult, DEFAULT_OUTPUT_BUDGET, DEFAULT_TIMEOUT, HostCommand, Shell,
-    ShellSettings,
+    ShellSettings, TaskFile,
 };
 
 /// The default turn budget. Generous: a small local model may work for an hour.
 pub const DEFAULT_MAX_TURNS: u32 = 1000;
+
+/// The default token budget, input and output together.
+pub const DEFAULT_MAX_TOKENS: u64 = 20_000_000;
+
+/// The default wall-time budget of a run: 4 hours.
+pub const DEFAULT_MAX_WALL_TIME: Duration = Duration::from_secs(4 * 60 * 60);
 
 /// The name of the one tool the model gets.
 const BASH: &str = "bash";
@@ -27,6 +34,7 @@ const SYSTEM_PROMPT: &str = "\
 You are a coding agent. You work through one tool, `bash`: a virtual bash on the project at /work.
 
 - Your brief, the task to do, is in /task/brief.md (read-only).
+- Your budgets, and what is left of them, are in /task/budget (read-only).
 - There is no network and no host process: only the shell's own commands run.
 - .git is read-only and git writes are not allowed.
 - End the run with `finish <done|ask|failed> <reason>`: `done` when the task is complete, `ask` \
@@ -44,6 +52,11 @@ pub struct RunSettings {
     pub project_dir: PathBuf,
     /// The most model requests one run makes.
     pub max_turns: u32,
+    /// The most tokens, input and output summed over the replies, after which
+    /// no further request is made.
+    pub max_tokens: u64,
+    /// How long the whole run may take.
+    pub max_wall_time: Duration,
     /// How the run's shell is set up.
     pub shell: ShellOptions,
 }
@@ -54,6 +67,8 @@ impl RunSettings {
         Self {
             project_dir: project_dir.into(),
             max_turns: DEFAULT_MAX_TURNS,
+            max_tokens: DEFAULT_MAX_TOKENS,
+            max_wall_time: DEFAULT_MAX_WALL_TIME,
             shell: ShellOptions::default(),
         }
     }
@@ -102,7 +117,7 @@ pub enum Outcome {
     Ask,
     /// The model gave up.
     Failed,
-    /// The turn budget ran out. Set by the harness only.
+    /// A budget ran out: turns, tokens or wall time. Set by the harness only.
     BudgetExhausted,
     /// The model or the shell setup failed. Set by the harness only.
     Error,
@@ -134,13 +149,19 @@ pub async fn run(
     mut on_event: impl FnMut(Event) + Send,
 ) -> RunResult {
     let finish = FinishSlot::default();
+    let meter = BudgetMeter::new(&settings);
     let mut host_commands = settings.shell.host_commands;
     // Last, so that it wins over a host command of the same name.
     host_commands.push(Arc::new(Finish::new(finish.clone())));
+    let budget_file = {
+        let meter = meter.clone();
+        TaskFile::new("budget", move || meter.report())
+    };
     let shell_settings = ShellSettings {
         timeout: settings.shell.timeout,
         output_budget: settings.shell.output_budget,
         host_commands,
+        task_files: vec![budget_file],
         ..ShellSettings::new(settings.project_dir, brief)
     };
 
@@ -154,21 +175,28 @@ pub async fn run(
     let mut turns = 0;
     let mut usage = Usage::default();
 
-    let (outcome, reason) = 'run: {
+    // Dropped when the wall-time budget runs out, along with the model request
+    // or the command in flight.
+    let work = async {
         let mut shell = match BashkitShell::new(shell_settings).await {
             Ok(shell) => shell,
-            Err(error) => break 'run (Outcome::Error, error.to_string()),
+            Err(error) => return (Outcome::Error, error.to_string()),
         };
-        while turns < settings.max_turns {
+        loop {
+            if let Some(reason) = meter.exhausted() {
+                return (Outcome::BudgetExhausted, reason);
+            }
             turns += 1;
+            meter.start_turn();
             let reply = match model.complete(&request).await {
                 Ok(reply) => reply,
-                Err(error) => break 'run (Outcome::Error, error.to_string()),
+                Err(error) => return (Outcome::Error, error.to_string()),
             };
             usage.input_tokens = usage.input_tokens.saturating_add(reply.usage.input_tokens);
             usage.output_tokens = usage
                 .output_tokens
                 .saturating_add(reply.usage.output_tokens);
+            meter.spend(reply.usage);
             if let Some(text) = reply.text.as_ref().filter(|text| !text.is_empty()) {
                 on_event(Event::ModelText(text.clone()));
             }
@@ -188,14 +216,17 @@ pub async fn run(
                 });
                 // The calls after a `finish` are not run.
                 if let Some(finished) = finish.take() {
-                    break 'run finished;
+                    return finished;
                 }
             }
         }
-        (
-            Outcome::BudgetExhausted,
-            format!("the turn budget of {} turns ran out", settings.max_turns),
-        )
+    };
+    let (outcome, reason) = match tokio::time::timeout(settings.max_wall_time, work).await {
+        Ok(ended) => ended,
+        // A `finish` that ran before the time was up still wins.
+        Err(_) => finish
+            .take()
+            .unwrap_or_else(|| (Outcome::BudgetExhausted, meter.out_of_wall_time())),
     };
 
     RunResult {

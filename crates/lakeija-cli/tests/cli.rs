@@ -450,3 +450,59 @@ fn printing_a_schema() {
         }
     }
 }
+
+#[tokio::test]
+async fn out_of_tokens_from_the_environment() {
+    // The endpoint reports no usage unless told to, so the script says so.
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{ "message": { "role": "assistant", "content": "hm" } }],
+            "usage": { "prompt_tokens": 400, "completion_tokens": 200 },
+        })))
+        .mount(&server)
+        .await;
+    let project = tempfile::tempdir().unwrap();
+
+    let output = output(
+        lakeija_run(&server)
+            .current_dir(project.path())
+            .env("LAKEIJA_MAX_TOKENS", "1000")
+            .arg("task"),
+        "",
+    );
+
+    assert_eq!(output.status.code(), Some(5), "{output:?}");
+    let result = result(&output);
+    assert_eq!(
+        result["reason"],
+        "the token budget of 1000 tokens ran out (1200 used)"
+    );
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn wall_time_from_the_project_file() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(30)))
+        .mount(&server)
+        .await;
+    let project = tempfile::tempdir().unwrap();
+    std::fs::write(
+        project.path().join("lakeija.json"),
+        r#"{"budgets": {"max_wall_time_secs": 1}}"#,
+    )
+    .unwrap();
+
+    let output = output(
+        lakeija_run(&server).current_dir(project.path()).arg("task"),
+        "",
+    );
+
+    assert_eq!(output.status.code(), Some(5), "{output:?}");
+    assert_eq!(
+        result(&output)["reason"],
+        "the wall-time budget of 1 s ran out"
+    );
+}

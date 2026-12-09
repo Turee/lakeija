@@ -111,6 +111,28 @@ pub struct ShellSettings {
     pub output_budget: usize,
     /// Commands the host provides.
     pub host_commands: Vec<Arc<dyn HostCommand>>,
+    /// Further read-only files in `/task`, computed each time they are read.
+    pub task_files: Vec<TaskFile>,
+}
+
+/// A read-only file in `/task` whose content is computed on every read.
+#[derive(Clone)]
+pub struct TaskFile {
+    name: String,
+    content: Arc<dyn Fn() -> String + Send + Sync>,
+}
+
+impl TaskFile {
+    /// The file `/task/<name>`. `name` is a plain file name.
+    pub fn new(
+        name: impl Into<String>,
+        content: impl Fn() -> String + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            content: Arc::new(content),
+        }
+    }
 }
 
 impl ShellSettings {
@@ -122,6 +144,7 @@ impl ShellSettings {
             timeout: DEFAULT_TIMEOUT,
             output_budget: DEFAULT_OUTPUT_BUDGET,
             host_commands: Vec::new(),
+            task_files: Vec::new(),
         }
     }
 }

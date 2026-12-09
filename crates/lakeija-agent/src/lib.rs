@@ -11,8 +11,12 @@
 #![deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)]
 
 mod agent;
+mod budget;
 mod finish;
 pub mod model;
 pub mod shell;
 
-pub use agent::{DEFAULT_MAX_TURNS, Event, Outcome, RunResult, RunSettings, ShellOptions, run};
+pub use agent::{
+    DEFAULT_MAX_TOKENS, DEFAULT_MAX_TURNS, DEFAULT_MAX_WALL_TIME, Event, Outcome, RunResult,
+    RunSettings, ShellOptions, run,
+};
