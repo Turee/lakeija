@@ -18,6 +18,7 @@ mod apply_patch;
 mod budget;
 mod commands;
 mod finish;
+mod git;
 pub mod model;
 pub mod shell;
 
@@ -27,3 +28,4 @@ pub use agent::{
 };
 pub use apply_patch::ApplyPatch;
 pub use commands::{RegisteredCommand, shadowed};
+pub use git::GitCommand;
