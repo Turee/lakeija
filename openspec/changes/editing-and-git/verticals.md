@@ -38,10 +38,10 @@ them, and creating a `.git` anywhere. Reads still pass through. Closes #18.
 
 **Acceptance:**
 
-- [ ] 1.1 `echo x >> vendor/foo/.git/config` on a nested repository fails with a read-only error, and the file on disk is unchanged
-- [ ] 1.2 The same write through `ln -s vendor/foo/.git g` and `g/config` fails, and the file is unchanged
-- [ ] 1.3 `mkdir -p sub/.git` and `echo gitdir: /tmp/x > sub/.git` fail, and nothing named `.git` appears under `sub`
-- [ ] 1.4 `cat vendor/foo/.git/HEAD` still prints the file; the existing root `.git` tests still pass
+- [x] 1.1 `echo x >> vendor/foo/.git/config` on a nested repository fails with a read-only error, and the file on disk is unchanged
+- [x] 1.2 The same write through `ln -s vendor/foo/.git g` and `g/config` fails, and the file is unchanged
+- [x] 1.3 `mkdir -p sub/.git` and `echo gitdir: /tmp/x > sub/.git` fail, and nothing named `.git` appears under `sub`
+- [x] 1.4 `cat vendor/foo/.git/HEAD` still prints the file; the existing root `.git` tests still pass
 
 ## 2. Host context in the shell port <a id="v2-host-context-in-the-shell-port"></a>
 
