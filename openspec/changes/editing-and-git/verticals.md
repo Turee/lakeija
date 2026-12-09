@@ -133,15 +133,15 @@ CI lifts the AppArmor userns restriction before the tests.
 
 **Acceptance:**
 
-- [ ] 5.1 On a temp repository, `git log`, `git diff`, `git show`, `git blame` and `git status` each exit 0 with the expected content, also from a subdirectory
-- [ ] 5.2 `git commit`, `git checkout -b` and `git config user.name x` each exit non-zero, and every file of `.git` and the working tree is byte-for-byte unchanged
-- [ ] 5.3 A repository whose config defines a `!` alias and a filter driver, and `git -c 'alias.y=!...'`, cannot write a marker in the project or a host temp dir, cannot print a file outside the project, and leave the repository unchanged
-- [ ] 5.4 `ls-remote` over https fails without network, also with `-c protocol.allow=always`; `GIT_DIR` and `GIT_EXTERNAL_DIFF` exported in the shell do not reach git
-- [ ] 5.5 A worktree project (`.git` is a file) lists its commits; a `.git` file pointing at a directory outside the project that holds no `HEAD` gets nothing bound: a `secret` file in it stays unreadable through `git diff --no-index`, and `git log` says `not a git repository`; a non-repository gives git's `not a git repository` with exit 128; a working directory outside `/work` exits 128 with the design's message
-- [ ] 5.6 With a missing `bwrap`, `git log` exits 126 with `git: not available on this host:` and the reason, and no git process runs; the same answer, naming Linux, is what a non-Linux build gives (a `cfg(not(target_os = "linux"))` test)
-- [ ] 5.7 A git command over the shell's timeout is killed, and the shell answers the next command
-- [ ] 5.8 `nix develop` provides `bwrap` on Linux, and the flake still evaluates for Darwin (`nix flake check --no-build` or `nix eval` of the Darwin dev shell); the CI workflow is green on the pushed branch with the git tests run, not skipped
-- [ ] 5.9 The jail's environment holds only the variables the design lists: a test runs `git var -l` or `git -c alias.e='!env' e` and finds no variable of lakeija's own environment (a marker variable set for the test) and none of the virtual shell's
+- [x] 5.1 On a temp repository, `git log`, `git diff`, `git show`, `git blame` and `git status` each exit 0 with the expected content, also from a subdirectory
+- [x] 5.2 `git commit`, `git checkout -b` and `git config user.name x` each exit non-zero, and every file of `.git` and the working tree is byte-for-byte unchanged
+- [x] 5.3 A repository whose config defines a `!` alias and a filter driver, and `git -c 'alias.y=!...'`, cannot write a marker in the project or a host temp dir, cannot print a file outside the project, and leave the repository unchanged
+- [x] 5.4 `ls-remote` over https fails without network, also with `-c protocol.allow=always`; `GIT_DIR` and `GIT_EXTERNAL_DIFF` exported in the shell do not reach git
+- [x] 5.5 A worktree project (`.git` is a file) lists its commits; a `.git` file pointing at a directory outside the project that holds no `HEAD` gets nothing bound: a `secret` file in it stays unreadable through `git diff --no-index`, and `git log` says `not a git repository`; a non-repository gives git's `not a git repository` with exit 128; a working directory outside `/work` exits 128 with the design's message
+- [x] 5.6 With a missing `bwrap`, `git log` exits 126 with `git: not available on this host:` and the reason, and no git process runs; the same answer, naming Linux, is what a non-Linux build gives (a `cfg(not(target_os = "linux"))` test)
+- [x] 5.7 A git command over the shell's timeout is killed, and the shell answers the next command
+- [x] 5.8 `nix develop` provides `bwrap` on Linux, and the flake still evaluates for Darwin (`nix flake check --no-build` or `nix eval` of the Darwin dev shell); the CI workflow is green on the pushed branch with the git tests run, not skipped
+- [x] 5.9 The jail's environment holds only the variables the design lists: a test runs `git var -l` or `git -c alias.e='!env' e` and finds no variable of lakeija's own environment (a marker variable set for the test) and none of the virtual shell's
 
 ## 6. git in the run, prompt and README <a id="v6-git-in-the-run-prompt-and-readme"></a>
 
