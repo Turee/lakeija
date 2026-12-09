@@ -61,6 +61,29 @@ pub trait Shell: Send {
     async fn run(&mut self, command: &str) -> CommandResult;
 }
 
+#[async_trait]
+impl Shell for Box<dyn Shell> {
+    async fn run(&mut self, command: &str) -> CommandResult {
+        (**self).run(command).await
+    }
+}
+
+/// Builds a run's shell, for a host that brings its own instead of the
+/// bashkit shell. Set it in [`ShellOptions::shell`](crate::ShellOptions).
+#[async_trait]
+pub trait ShellFactory: Send + Sync {
+    /// Build the shell from the settings the run computed: the project, the
+    /// host commands (`finish`, `apply-patch`, `git`, registered ones) and
+    /// the `/task` files.
+    async fn create(&self, settings: ShellSettings) -> Result<Box<dyn Shell>, ShellSetupError>;
+
+    /// What to call this shell in the system prompt, such as `a real bash in
+    /// a sandbox without network`. `None` keeps the default wording.
+    fn description(&self) -> Option<String> {
+        None
+    }
+}
+
 /// A command the host provides to the shell, such as `finish`.
 ///
 /// It runs in-process, inside pipes, `&&` and `$()` like any other command.
@@ -274,6 +297,8 @@ pub enum ShellSetupError {
     ProjectDir { path: PathBuf, message: String },
     /// A part of the virtual file system could not be put in place.
     Mount { path: String, message: String },
+    /// A shell that is not bashkit could not be set up.
+    Other(String),
 }
 
 impl std::fmt::Display for ShellSetupError {
@@ -287,6 +312,7 @@ impl std::fmt::Display for ShellSetupError {
                 )
             }
             Self::Mount { path, message } => write!(f, "cannot mount {path}: {message}"),
+            Self::Other(message) => f.write_str(message),
         }
     }
 }

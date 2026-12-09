@@ -20,7 +20,7 @@ use crate::model::{
 use crate::session::{Session, canonical};
 use crate::shell::{
     BashkitShell, CommandResult, DEFAULT_OUTPUT_BUDGET, DEFAULT_TIMEOUT, HostCommand, Shell,
-    ShellSettings, TaskFile,
+    ShellFactory, ShellSettings, ShellSetupError, TaskFile,
 };
 
 /// The default turn budget. Generous: a small local model may work for an hour.
@@ -36,20 +36,31 @@ pub const DEFAULT_MAX_WALL_TIME: Duration = Duration::from_secs(4 * 60 * 60);
 const BASH: &str = "bash";
 
 /// The system prompt of a run with `commands` registered.
-fn system_prompt(commands: &[RegisteredCommand]) -> String {
-    let host = if commands.is_empty() {
-        "There is no network and no host process, except `git`."
-    } else {
-        "There is no network. No host process runs, except `git` and the project commands below."
+fn system_prompt(options: &ShellOptions) -> String {
+    let commands = &options.commands;
+    let description = options
+        .shell
+        .as_ref()
+        .and_then(|factory| factory.description());
+    let (what, host) = match description {
+        Some(text) => (format!("{text}. The project is at /work."), None),
+        None => (
+            "a virtual bash on the project at /work.".to_owned(),
+            Some(if commands.is_empty() {
+                "There is no network and no host process, except `git`."
+            } else {
+                "There is no network. No host process runs, except `git` and the project commands below."
+            }),
+        ),
     };
+    let host = host.map(|line| format!("- {line}\n")).unwrap_or_default();
     format!(
         "\
-You are a coding agent. You work through one tool, `bash`: a virtual bash on the project at /work.
+You are a coding agent. You work through one tool, `bash`: {what}
 
 - Your brief, the task to do, is in /task/brief.md (read-only).
 - Your budgets, and what is left of them, are in /task/budget (read-only).
-- {host}
-- Edit files with `apply-patch`, a patch on stdin: whole files added, deleted or changed, or \
+{host}- Edit files with `apply-patch`, a patch on stdin: whole files added, deleted or changed, or \
 nothing. Hunks are found by their context lines. Example:
 apply-patch <<'EOF'
 *** Begin Patch
@@ -116,6 +127,12 @@ pub struct ShellOptions {
     /// name that shadows another ([`crate::shadowed`]) ends the run with
     /// [`Outcome::Error`] before the first request.
     pub commands: Vec<RegisteredCommand>,
+    /// Builds the run's shell in place of the bashkit shell, from the
+    /// [`ShellSettings`] the run computes. A factory that fails ends the run
+    /// with [`Outcome::Error`] before the first request. Its
+    /// [`description`](ShellFactory::description) replaces the "virtual bash"
+    /// and host-process lines of the system prompt. `None` by default.
+    pub shell: Option<Arc<dyn ShellFactory>>,
 }
 
 impl Default for ShellOptions {
@@ -125,6 +142,7 @@ impl Default for ShellOptions {
             output_budget: DEFAULT_OUTPUT_BUDGET,
             host_commands: Vec::new(),
             commands: Vec::new(),
+            shell: None,
         }
     }
 }
@@ -189,7 +207,7 @@ pub async fn run(
     on_event: impl FnMut(Event) + Send,
 ) -> RunResult {
     let conversation = vec![
-        Message::System(system_prompt(&settings.shell.commands)),
+        Message::System(system_prompt(&settings.shell)),
         Message::User(brief.into()),
     ];
     drive(brief, conversation, None, model, settings, on_event).await
@@ -206,7 +224,7 @@ pub async fn run_in(
 ) -> RunResult {
     let brief = session.brief().to_owned();
     let conversation = vec![
-        Message::System(system_prompt(&settings.shell.commands)),
+        Message::System(system_prompt(&settings.shell)),
         Message::User(brief.clone()),
     ];
     drive(
@@ -253,7 +271,7 @@ pub async fn resume(
     }
     let brief = session.brief().to_owned();
     let conversation = resume_conversation(
-        system_prompt(&settings.shell.commands),
+        system_prompt(&settings.shell),
         session.transcript(),
         &brief,
         message,
@@ -416,6 +434,7 @@ async fn drive(
         let meter = meter.clone();
         TaskFile::new("budget", move || meter.report())
     };
+    let factory = settings.shell.shell.clone();
     let shell_settings = ShellSettings {
         timeout: settings.shell.timeout,
         deadline: meter.deadline(),
@@ -438,7 +457,13 @@ async fn drive(
         if let Some(reason) = shadows {
             return (Outcome::Error, reason);
         }
-        let mut shell = match BashkitShell::new(shell_settings).await {
+        let built: Result<Box<dyn Shell>, ShellSetupError> = match &factory {
+            Some(factory) => factory.create(shell_settings).await,
+            None => BashkitShell::new(shell_settings)
+                .await
+                .map(|shell| Box::new(shell) as Box<dyn Shell>),
+        };
+        let mut shell = match built {
             Ok(shell) => shell,
             Err(error) => return (Outcome::Error, error.to_string()),
         };
