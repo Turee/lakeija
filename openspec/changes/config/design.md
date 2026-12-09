@@ -150,10 +150,15 @@ lossily as UTF-8 and cut with `shell::cut_to_budget` at the command's output bud
 registered command's timeout must not exceed the command timeout budget (the shell's per-call
 timeout would cut it first): a loading error naming both keys.
 
-**HostCommand and the working directory.** The trait gains a defaulted method:
-`async fn run_in(&self, args, stdin, cwd: &str) -> HostCommandOutput { self.run(args, stdin).await }`,
-and the adapter calls `run_in` with bashkit's `ctx.cwd`. Existing commands (`finish`, the
-parallel change's `apply-patch`) compile and behave unchanged; the registered command overrides
+**HostCommand and the working directory.** One signature shared with the parallel change
+editing-and-git (agreed with the project orchestrator, 2026-12-10): the trait gains a defaulted
+method `async fn run_in(&self, ctx: HostContext<'_>, args: &[String], stdin: Option<&str>) ->
+HostCommandOutput { self.run(args, stdin).await }`, and the adapter calls `run_in` with a
+`HostContext` built from bashkit's `ctx.cwd`. `HostContext` is a struct with a constructor and
+a `cwd()` accessor (the virtual path, e.g. `/work/src`), not a bare `&str`; editing-and-git adds
+a `files: &dyn ShellFiles` field without changing this change's call sites. Whichever change
+merges first brings `HostContext` in and the other rebases onto it. Existing commands
+(`finish`, `apply-patch`) compile and behave unchanged; the registered command overrides
 `run_in`.
 
 **Budgets in the loop.** `RunSettings` keeps `max_turns` and gains `max_tokens: u64` and
