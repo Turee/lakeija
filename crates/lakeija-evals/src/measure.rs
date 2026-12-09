@@ -241,25 +241,87 @@ pub fn normalise(cwd: &str, path: &str) -> String {
     format!("/{}", parts.join("/"))
 }
 
-/// The patch text of a call: stdin, or the one argument. Calls with another
-/// shape (`--help`, bad arguments) have none.
-fn patch_text<'a>(args: &'a [String], stdin: Option<&'a str>) -> Option<&'a str> {
-    match (stdin.filter(|text| !text.trim().is_empty()), args) {
-        (Some(text), []) => Some(text),
-        (None, [one]) => Some(one.as_str()),
-        _ => None,
+/// What a call's patches are: the files they name (in order, once each) and
+/// the format of the first. `None` when the call has no patch to read.
+struct Inspected {
+    files: Vec<String>,
+    format: &'static str,
+}
+
+fn inspected(patches: &[String], base: &str) -> Option<Inspected> {
+    let infos: Vec<_> = patches.iter().map(|text| inspect(text, base)).collect();
+    let format = infos.first()?.format.as_str();
+    let mut files: Vec<String> = Vec::new();
+    for file in infos.into_iter().flat_map(|info| info.files) {
+        if !files.contains(&file) {
+            files.push(file);
+        }
+    }
+    Some(Inspected { files, format })
+}
+
+async fn read_text(ctx: HostContext<'_>, file: &str) -> Option<String> {
+    let path = normalise(ctx.cwd(), file);
+    let bytes = ctx.files().read(&path).await.ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The patch of an `apply-patch` call, as the command reads it: stdin, the one
+/// argument when it is text, or the one argument as a file. `--check` is not
+/// an input. Calls of another shape (`--help`, bad arguments) have none.
+async fn apply_patch_input(
+    ctx: HostContext<'_>,
+    args: &[String],
+    stdin: Option<&str>,
+) -> Vec<String> {
+    let args: Vec<&String> = args.iter().filter(|arg| *arg != "--check").collect();
+    let stdin = stdin.filter(|text| !text.trim().is_empty());
+    match (stdin, args.as_slice()) {
+        (Some(text), []) => vec![text.to_owned()],
+        (None, [one]) if one.contains('\n') || one.trim().is_empty() => vec![(*one).clone()],
+        (None, [file]) => read_text(ctx, file).await.into_iter().collect(),
+        _ => Vec::new(),
     }
 }
 
-/// The call of `via` that ended in `output`, for `patch` run in `cwd`.
+/// The patches of a `git apply` call: stdin for no input or `-`, else each
+/// input file in order. `args` follow `apply`.
+async fn git_apply_inputs(
+    ctx: HostContext<'_>,
+    args: &[String],
+    stdin: Option<&str>,
+) -> Vec<String> {
+    let mut inputs: Vec<&str> = Vec::new();
+    let mut options_done = false;
+    for arg in args {
+        if options_done || arg == "-" || !arg.starts_with('-') {
+            inputs.push(arg);
+        } else if arg == "--" {
+            options_done = true;
+        }
+    }
+    let stdin = stdin.filter(|text| !text.trim().is_empty());
+    if inputs.is_empty() || inputs == ["-"] {
+        return stdin.map(str::to_owned).into_iter().collect();
+    }
+    let mut texts = Vec::new();
+    for file in inputs {
+        if file == "-" {
+            texts.extend(stdin.map(str::to_owned));
+        } else if let Some(text) = read_text(ctx, file).await {
+            texts.push(text);
+        }
+    }
+    texts
+}
+
+/// The call of `via` that ended in `output`, for the patches it was given.
 fn call_of(
     via: &str,
-    cwd: &str,
-    patch: Option<&str>,
+    patch: Option<Inspected>,
     output: &HostCommandOutput,
     fuzzy_lines: impl Fn(&HostCommandOutput) -> u32,
 ) -> PatchCall {
-    let info = patch.map(|text| inspect(text, cwd));
     PatchCall {
         exit_code: output.result.exit_code,
         stderr: if output.result.exit_code == 0 {
@@ -267,11 +329,8 @@ fn call_of(
         } else {
             cut_line(&output.result.stderr)
         },
-        files: info.as_ref().map(|i| i.files.clone()).unwrap_or_default(),
-        format: info
-            .map_or(lakeija_agent::apply_patch::PatchFormat::None, |i| i.format)
-            .as_str()
-            .to_owned(),
+        format: patch.as_ref().map_or("none", |i| i.format).to_owned(),
+        files: patch.map(|i| i.files).unwrap_or_default(),
         via: via.to_owned(),
         fuzzy: fuzzy_lines(output),
     }
@@ -316,15 +375,13 @@ impl HostCommand for RecordingPatch {
         args: &[String],
         stdin: Option<&str>,
     ) -> HostCommandOutput {
+        // Read before the command runs: it may rewrite the file it was given.
+        let patches = apply_patch_input(ctx, args, stdin).await;
         let output = self.inner.run_in(ctx, args, stdin).await;
         // `--help` and bad calls name no files, and still count as calls.
-        let call = call_of(
-            self.name,
-            ctx.cwd(),
-            patch_text(args, stdin),
-            &output,
-            |out| count_lines(&out.result.stdout, "fuzzy "),
-        );
+        let call = call_of(self.name, inspected(&patches, ctx.cwd()), &output, |out| {
+            count_lines(&out.result.stdout, "fuzzy ")
+        });
         self.log.push(call);
         output
     }
@@ -362,17 +419,18 @@ impl HostCommand for RecordingGit {
         args: &[String],
         stdin: Option<&str>,
     ) -> HostCommandOutput {
+        let apply = args.first().map(String::as_str) == Some("apply");
+        let patches = if apply {
+            git_apply_inputs(ctx, &args[1..], stdin).await
+        } else {
+            Vec::new()
+        };
         let output = self.inner.run_in(ctx, args, stdin).await;
-        if args.first().map(String::as_str) == Some("apply") {
-            // The patch is stdin, or the one file argument; a file is not read
-            // here, so such a call names no files.
-            let call = call_of(
-                "git apply",
-                ctx.cwd(),
-                stdin.filter(|text| !text.trim().is_empty()),
-                &output,
-                |out| count_lines(&out.result.stderr, "warning: fuzzy "),
-            );
+        if apply {
+            // `git apply` reads its paths from /work.
+            let call = call_of("git apply", inspected(&patches, "/work"), &output, |out| {
+                count_lines(&out.result.stderr, "warning: fuzzy ")
+            });
             self.log.push(call);
         }
         output
@@ -614,6 +672,99 @@ mod tests {
                 .contains_key(path)
                 .then_some(FileKind::File)
         }
+    }
+
+    const DIFF_BAD: &str = "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-nope\n+x\n";
+    const ENV_GOOD: &str = "*** Begin Patch\n*** Update File: a.txt\n@@\n-one\n+1\n*** End Patch\n";
+
+    #[tokio::test]
+    async fn apply_patch_given_a_file_is_inspected_for_files_and_format() {
+        let files = Mem::default();
+        files.write("/work/a.txt", b"one\n").await.unwrap();
+        files
+            .write("/work/bad.diff", DIFF_BAD.as_bytes())
+            .await
+            .unwrap();
+        files
+            .write("/work/good.patch", ENV_GOOD.as_bytes())
+            .await
+            .unwrap();
+        let log = PatchLog::new();
+        let patch = RecordingPatch::new("apply-patch", log.clone());
+        let ctx = HostContext::new("/work", &files);
+        let out = patch.run_in(ctx, &["bad.diff".into()], None).await;
+        assert_ne!(out.result.exit_code, 0);
+        let out = patch.run_in(ctx, &["good.patch".into()], None).await;
+        assert_eq!(out.result.exit_code, 0, "{}", out.result.stderr);
+        let calls = log.calls();
+        assert_eq!(calls[0].files, vec!["/work/a.txt".to_owned()]);
+        assert_eq!(
+            (calls[0].format.as_str(), calls[1].format.as_str()),
+            ("git-diff", "envelope")
+        );
+        let stats = log.stats();
+        assert_eq!((stats.failures, stats.recoveries), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn git_apply_given_files_is_inspected_and_the_wrapper_delegates() {
+        let files = Mem::default();
+        files.write("/work/src/a.txt", b"one\n").await.unwrap();
+        files.write("/work/src/b.txt", b"two\n").await.unwrap();
+        files
+            .write(
+                "/work/bad.diff",
+                DIFF_BAD.replace("a.txt", "src/a.txt").as_bytes(),
+            )
+            .await
+            .unwrap();
+        files
+            .write(
+                "/work/src/fix.diff",
+                "--- a/src/a.txt\n+++ b/src/a.txt\n@@ -1 +1 @@\n-one\n+1\n".as_bytes(),
+            )
+            .await
+            .unwrap();
+        files
+            .write(
+                "/work/src/b.diff",
+                "--- a/src/b.txt\n+++ b/src/b.txt\n@@ -1 +1 @@\n-two\n+2\n".as_bytes(),
+            )
+            .await
+            .unwrap();
+        let log = PatchLog::new();
+        let git = RecordingGit::new(std::path::Path::new("/work"), log.clone());
+        let ctx = HostContext::new("/work", &files);
+        let out = git
+            .run_in(ctx, &["apply".into(), "bad.diff".into()], None)
+            .await;
+        assert_ne!(out.result.exit_code, 0);
+        // Two files from a subdirectory: the paths are /work's, the union of both.
+        let ctx = HostContext::new("/work/src", &files);
+        let out = git
+            .run_in(
+                ctx,
+                &["apply".into(), "fix.diff".into(), "b.diff".into()],
+                None,
+            )
+            .await;
+        assert_eq!(out.result.exit_code, 0, "{}", out.result.stderr);
+        let calls = log.calls();
+        assert_eq!(calls[0].files, vec!["/work/src/a.txt".to_owned()]);
+        assert_eq!(
+            calls[1].files,
+            vec!["/work/src/a.txt".to_owned(), "/work/src/b.txt".to_owned()]
+        );
+        assert_eq!(
+            (calls[0].format.as_str(), calls[0].via.as_str()),
+            ("git-diff", "git apply")
+        );
+        let stats = log.stats();
+        assert_eq!((stats.failures, stats.recoveries), (1, 1));
+        assert_eq!(
+            files.read("/work/src/b.txt").await.unwrap(),
+            b"2\n".to_vec()
+        );
     }
 
     #[tokio::test]
