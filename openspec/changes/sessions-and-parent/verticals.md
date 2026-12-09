@@ -156,6 +156,6 @@ The "Ideas" list mentions sessions.
 
 **Acceptance:**
 
-- [ ] 5.1 Both sections exist; every command, flag, file name, JSON key and exit code in them matches the shipped CLI
-- [ ] 5.2 The shell loop example passes `bash -n` and uses only `lakeija`, `jq` and an `answer` function that the text names as the parent's own
-- [ ] 5.3 The checks pass
+- [x] 5.1 Both sections exist; every command, flag, file name, JSON key and exit code in them matches the shipped CLI
+- [x] 5.2 The shell loop example passes `bash -n` and uses only `lakeija`, `jq` and an `answer` function that the text names as the parent's own
+- [x] 5.3 The checks pass
