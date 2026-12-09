@@ -1,3 +1,17 @@
-//! Evaluations for lakeija.
+//! The lakeija eval harness: tasks, arms, and a results directory.
 //!
-//! This crate is a stub: the evals harness is a later change.
+//! A task is a directory (see [`task`]). [`run_suite`] runs task x arm x
+//! repeat against one model and appends a [`Record`] per attempt to
+//! `results.jsonl`. [`cli::run_cli`] is the `lakeija-evals` program as a
+//! library function, so that tests can inject the model.
+
+#![deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)]
+
+pub mod attempt;
+pub mod cli;
+pub mod suite;
+pub mod task;
+
+pub use attempt::{Arm, FixedModel, ModelSource, Plan, Record};
+pub use suite::run_suite;
+pub use task::{Expect, Task, TaskBudgets, load_task, load_tasks, prove_task};

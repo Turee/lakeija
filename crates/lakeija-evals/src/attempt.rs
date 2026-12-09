@@ -1,0 +1,422 @@
+//! One attempt: copy, setup, the agent, the check, a record.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use lakeija_agent::model::ModelClient;
+use lakeija_agent::{Outcome, RegisteredCommand, RunSettings, shadowed};
+use lakeija_config::Dirs;
+use serde::{Deserialize, Serialize};
+
+use crate::task::{Expect, Task};
+
+/// The shell an attempt works through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum Arm {
+    /// lakeija's virtual shell, as `lakeija run` has it.
+    Lakeija,
+    /// A real bash in a jail. Not built yet.
+    Baseline,
+}
+
+impl Arm {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Lakeija => "lakeija",
+            Self::Baseline => "baseline",
+        }
+    }
+}
+
+impl fmt::Display for Arm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Where an attempt's model comes from: one client per attempt.
+pub trait ModelSource: Send + Sync {
+    /// The model's name, as records carry it.
+    fn model_name(&self) -> String;
+    /// The client for one attempt. Tests hand out a fresh scripted model.
+    fn client(&self, task: &str, arm: Arm, attempt: u32) -> Arc<dyn ModelClient>;
+}
+
+/// One client for every attempt.
+pub struct FixedModel {
+    pub name: String,
+    pub client: Arc<dyn ModelClient>,
+}
+
+impl ModelSource for FixedModel {
+    fn model_name(&self) -> String {
+        self.name.clone()
+    }
+    fn client(&self, _: &str, _: Arm, _: u32) -> Arc<dyn ModelClient> {
+        self.client.clone()
+    }
+}
+
+/// What to run.
+#[derive(Clone)]
+pub struct Plan {
+    pub tasks: Vec<Task>,
+    pub arms: Vec<Arm>,
+    pub repeat: u32,
+    pub jobs: usize,
+    /// Keep each attempt's copy of the project.
+    pub keep: bool,
+    /// The process environment as `lakeija run` sees it.
+    pub env: HashMap<String, String>,
+    pub dirs: Dirs,
+    /// The limit of `setup.sh` and `check.sh`: 60 seconds.
+    pub script_timeout: Duration,
+}
+
+impl Plan {
+    pub fn new(tasks: Vec<Task>, arms: Vec<Arm>) -> Self {
+        Self {
+            tasks,
+            arms,
+            repeat: 1,
+            jobs: 1,
+            keep: false,
+            env: HashMap::new(),
+            dirs: Dirs::default(),
+            script_timeout: Duration::from_secs(60),
+        }
+    }
+}
+
+/// The outcome recorded when the harness failed, not the agent.
+pub const HARNESS_ERROR: &str = "harness_error";
+
+/// One line of `results.jsonl`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Record {
+    pub task: String,
+    pub arm: Arm,
+    pub attempt: u32,
+    pub model: String,
+    /// The run's outcome, or `harness_error`.
+    pub outcome: String,
+    pub reason: String,
+    pub expect: Expect,
+    pub pass: bool,
+    /// The last 2000 bytes of the check's output.
+    pub check_output: String,
+    pub turns: u32,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub wall_time_secs: f64,
+    /// The attempt's copy, when it was kept. Not part of the JSON.
+    #[serde(skip)]
+    pub kept: Option<PathBuf>,
+}
+
+impl Record {
+    pub fn is_harness_error(&self) -> bool {
+        self.outcome == HARNESS_ERROR
+    }
+}
+
+/// What a script printed and how it ended.
+pub(crate) struct ScriptOutput {
+    pub code: Option<i32>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+impl ScriptOutput {
+    /// Stdout and stderr together.
+    pub fn text(&self) -> String {
+        let mut bytes = self.stdout.clone();
+        bytes.extend_from_slice(&self.stderr);
+        String::from_utf8_lossy(&bytes).trim().to_owned()
+    }
+}
+
+/// The environment of `setup.sh`, `solution.sh` and `check.sh`: a fixed git
+/// identity and dates, `main` as the default branch, no host git config.
+pub(crate) fn script_env(task: &Task, outcome: &str, reason: &str) -> Vec<(String, String)> {
+    let date = "2026-01-01T12:00:00+0000";
+    let mut env: Vec<(String, String)> = [
+        ("GIT_AUTHOR_NAME", "lakeija evals"),
+        ("GIT_AUTHOR_EMAIL", "evals@lakeija.invalid"),
+        ("GIT_AUTHOR_DATE", date),
+        ("GIT_COMMITTER_NAME", "lakeija evals"),
+        ("GIT_COMMITTER_EMAIL", "evals@lakeija.invalid"),
+        ("GIT_COMMITTER_DATE", date),
+        ("GIT_CONFIG_COUNT", "1"),
+        ("GIT_CONFIG_KEY_0", "init.defaultBranch"),
+        ("GIT_CONFIG_VALUE_0", "main"),
+        ("GIT_CONFIG_GLOBAL", "/dev/null"),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("LANG", "C.UTF-8"),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_owned(), value.to_owned()))
+    .collect();
+    env.push(("LAKEIJA_EVAL_OUTCOME".into(), outcome.to_owned()));
+    env.push(("LAKEIJA_EVAL_REASON".into(), reason.to_owned()));
+    env.push(("LAKEIJA_EVAL_TASK".into(), task.dir.display().to_string()));
+    env
+}
+
+/// Run `script` with the host's bash in `cwd`, with a clean environment plus
+/// `env`, stdin from /dev/null, killed after `timeout`.
+pub(crate) async fn run_script(
+    script: &Path,
+    cwd: &Path,
+    home: &Path,
+    env: &[(String, String)],
+    timeout: Duration,
+) -> Result<ScriptOutput, String> {
+    let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
+    let child = tokio::process::Command::new("bash")
+        .arg(script)
+        .current_dir(cwd)
+        .env_clear()
+        .env("PATH", path)
+        .env("HOME", home)
+        .envs(env.iter().map(|(name, value)| (name, value)))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| format!("cannot start bash: {error}"))?;
+    let name = script
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    match tokio::time::timeout(timeout, child.wait_with_output()).await {
+        Ok(Ok(output)) => Ok(ScriptOutput {
+            code: output.status.code(),
+            stdout: output.stdout,
+            stderr: output.stderr,
+        }),
+        Ok(Err(error)) => Err(format!("{name}: {error}")),
+        Err(_) => Err(format!("{name} timed out after {}s", timeout.as_secs())),
+    }
+}
+
+/// Copy `from` to `to`, keeping permissions and symlinks.
+pub(crate) fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else if kind.is_symlink() {
+            std::os::unix::fs::symlink(std::fs::read_link(entry.path())?, &target)?;
+        } else {
+            std::fs::copy(entry.path(), &target)?;
+        }
+    }
+    std::fs::set_permissions(to, std::fs::metadata(from)?.permissions())?;
+    Ok(())
+}
+
+/// The last `max` bytes of `text`, on a character boundary.
+fn tail(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_owned();
+    }
+    let mut start = text.len() - max;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    text[start..].to_owned()
+}
+
+/// What an attempt produced besides its record.
+pub(crate) struct Attempted {
+    pub record: Record,
+    pub transcript: Vec<lakeija_agent::model::Message>,
+}
+
+/// Run one attempt. Never fails: a harness error is a record.
+pub(crate) async fn attempt(
+    plan: &Plan,
+    models: &dyn ModelSource,
+    task: &Task,
+    arm: Arm,
+    number: u32,
+) -> Attempted {
+    let mut record = Record {
+        task: task.name.clone(),
+        arm,
+        attempt: number,
+        model: models.model_name(),
+        outcome: HARNESS_ERROR.into(),
+        reason: String::new(),
+        expect: task.expect,
+        pass: false,
+        check_output: String::new(),
+        turns: 0,
+        input_tokens: 0,
+        output_tokens: 0,
+        wall_time_secs: 0.0,
+        kept: None,
+    };
+    let mut transcript = Vec::new();
+    let result = work(
+        plan,
+        models,
+        task,
+        arm,
+        number,
+        &mut record,
+        &mut transcript,
+    )
+    .await;
+    if let Err(message) = result {
+        record.outcome = HARNESS_ERROR.into();
+        record.pass = false;
+        record.reason = format!("task `{}`: {message}", task.name);
+    }
+    Attempted { record, transcript }
+}
+
+async fn work(
+    plan: &Plan,
+    models: &dyn ModelSource,
+    task: &Task,
+    arm: Arm,
+    number: u32,
+    record: &mut Record,
+    transcript: &mut Vec<lakeija_agent::model::Message>,
+) -> Result<(), String> {
+    if arm == Arm::Baseline {
+        return Err("the baseline arm is not built yet".into());
+    }
+    let root = tempfile::Builder::new()
+        .prefix("lakeija-eval-")
+        .tempdir()
+        .map_err(|error| format!("cannot make a temporary directory: {error}"))?;
+    let work = root.path().join("work");
+    let outcome = work_in(
+        plan,
+        models,
+        task,
+        arm,
+        number,
+        root.path(),
+        &work,
+        record,
+        transcript,
+    )
+    .await;
+    if plan.keep {
+        record.kept = Some(root.keep());
+    }
+    outcome
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn work_in(
+    plan: &Plan,
+    models: &dyn ModelSource,
+    task: &Task,
+    arm: Arm,
+    number: u32,
+    root: &Path,
+    work: &Path,
+    record: &mut Record,
+    transcript: &mut Vec<lakeija_agent::model::Message>,
+) -> Result<(), String> {
+    copy_dir(&task.project(), work).map_err(|error| format!("cannot copy project/: {error}"))?;
+    if let Some(setup) = task.setup() {
+        let out = run_script(
+            &setup,
+            work,
+            root,
+            &script_env(task, task.expect.as_str(), ""),
+            plan.script_timeout,
+        )
+        .await
+        .map_err(|error| format!("setup.sh: {error}"))?;
+        if out.code != Some(0) {
+            return Err(format!(
+                "setup.sh failed ({}): {}",
+                out.code
+                    .map_or("killed".to_owned(), |code| format!("exit {code}")),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+    }
+    let brief = std::fs::read_to_string(task.brief())
+        .map_err(|error| format!("cannot read brief.md: {error}"))?;
+    let config = lakeija_config::load(&plan.env, &plan.dirs, work, &shadowed)
+        .map_err(|error| format!("config: {error}"))?;
+    let mut settings = RunSettings::new(work);
+    let budgets = config.budgets;
+    settings.max_turns = task.budgets.max_turns.unwrap_or(budgets.max_turns);
+    settings.max_tokens = task.budgets.max_tokens.unwrap_or(budgets.max_tokens);
+    settings.max_wall_time = task
+        .budgets
+        .max_wall_time_secs
+        .map_or(budgets.max_wall_time, Duration::from_secs);
+    settings.shell.timeout = task
+        .budgets
+        .command_timeout_secs
+        .map_or(budgets.command_timeout, Duration::from_secs);
+    settings.shell.output_budget = budgets.output_budget_bytes;
+    settings.shell.commands = config
+        .commands
+        .into_iter()
+        .map(|(name, command)| RegisteredCommand {
+            name,
+            argv: command.argv,
+            description: command.description,
+            timeout: command.timeout,
+            output_budget: command.output_budget_bytes,
+        })
+        .collect();
+
+    let client = models.client(&task.name, arm, number);
+    let started = Instant::now();
+    let result = lakeija_agent::run(&brief, &*client, settings, |_| {}).await;
+    record.wall_time_secs = started.elapsed().as_secs_f64();
+    record.turns = result.turns;
+    record.input_tokens = result.usage.input_tokens;
+    record.output_tokens = result.usage.output_tokens;
+    record.reason = result.reason.clone();
+    record.outcome = outcome_name(result.outcome).into();
+    *transcript = result.transcript;
+
+    let out = run_script(
+        &task.check(),
+        work,
+        root,
+        &script_env(task, &record.outcome, &result.reason),
+        plan.script_timeout,
+    )
+    .await
+    .map_err(|error| format!("check.sh: {error}"))?;
+    record.check_output = tail(&out.text(), 2000);
+    let wanted = match task.expect {
+        Expect::Done => Outcome::Done,
+        Expect::Ask => Outcome::Ask,
+    };
+    record.pass = result.outcome == wanted && out.code == Some(0);
+    Ok(())
+}
+
+fn outcome_name(outcome: Outcome) -> &'static str {
+    match outcome {
+        Outcome::Done => "done",
+        Outcome::Ask => "ask",
+        Outcome::Failed => "failed",
+        Outcome::BudgetExhausted => "budget_exhausted",
+        Outcome::Error => "error",
+    }
+}
