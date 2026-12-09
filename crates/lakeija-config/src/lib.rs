@@ -38,13 +38,15 @@ pub const OUTPUT_BUDGET_VAR: &str = "LAKEIJA_OUTPUT_BUDGET_BYTES";
 /// The project config's file name, in the project directory.
 pub const PROJECT_FILE: &str = "lakeija.json";
 
-/// The directories the home config is looked for in.
+/// The directories the home config and the sessions are looked for in.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Dirs {
     /// `$XDG_CONFIG_HOME`, if set.
     pub config_home: Option<PathBuf>,
     /// `$HOME`, if set.
     pub home: Option<PathBuf>,
+    /// `$XDG_STATE_HOME`, if set.
+    pub state_home: Option<PathBuf>,
 }
 
 impl Dirs {
@@ -54,6 +56,7 @@ impl Dirs {
         Self {
             config_home: path("XDG_CONFIG_HOME"),
             home: path("HOME"),
+            state_home: path("XDG_STATE_HOME"),
         }
     }
 
@@ -64,6 +67,16 @@ impl Dirs {
             .clone()
             .or_else(|| Some(self.home.as_ref()?.join(".config")))?;
         Some(config_home.join("lakeija").join("config.json"))
+    }
+
+    /// Where sessions are kept, if either directory is known:
+    /// `$XDG_STATE_HOME/lakeija/sessions`, else `~/.local/state/lakeija/sessions`.
+    pub fn sessions_dir(&self) -> Option<PathBuf> {
+        let state_home = self
+            .state_home
+            .clone()
+            .or_else(|| Some(self.home.as_ref()?.join(".local").join("state")))?;
+        Some(state_home.join("lakeija").join("sessions"))
     }
 }
 

@@ -8,9 +8,10 @@
 
 pub mod fake;
 pub mod openai;
+mod wire;
 
 use async_trait::async_trait;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// A model the agent talks to, one request at a time.
 #[async_trait]
@@ -26,8 +27,10 @@ pub struct ModelRequest {
     pub tools: Vec<ToolDefinition>,
 }
 
-/// One message of the conversation.
-#[derive(Debug, Clone, PartialEq)]
+/// One message of the conversation. Serialises to lakeija's own JSON, keyed
+/// by `role` (see the sessions' transcript format).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(into = "wire::WireMessage", from = "wire::WireMessage")]
 pub enum Message {
     System(String),
     User(String),
@@ -52,8 +55,10 @@ pub struct ToolDefinition {
     pub parameters: serde_json::Value,
 }
 
-/// The model's request to run a tool.
-#[derive(Debug, Clone, PartialEq)]
+/// The model's request to run a tool. Serialises with `arguments`, or with
+/// `arguments_raw` when they were not valid JSON.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(into = "wire::WireToolCall", try_from = "wire::WireToolCall")]
 pub struct ToolCall {
     /// Ties the tool's result to this call.
     pub id: String,
@@ -79,7 +84,7 @@ pub struct ModelReply {
 }
 
 /// Tokens spent. All zero if the provider does not say.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
     pub input_tokens: u64,
     pub output_tokens: u64,
