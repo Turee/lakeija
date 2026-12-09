@@ -14,7 +14,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)]
 
 mod agent;
-mod apply_patch;
+pub mod apply_patch;
 mod budget;
 mod commands;
 mod finish;
