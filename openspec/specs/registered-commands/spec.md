@@ -33,11 +33,10 @@ non-empty array of strings, required), `description` (string, optional), `timeou
 ### Requirement: No shadowing
 
 Loading SHALL reject a command whose name is a bash reserved word, a bash builtin, a command the
-virtual shell provides, or one of lakeija's own commands (`finish`, and
-`apply-patch` and `git`, which are reserved). The error SHALL name `lakeija.json`, the command,
-and what it would shadow. The agent library SHALL apply the same check when a run starts and end
-the run with outcome `error` and that message before the first model request.
-
+virtual shell provides, or one of lakeija's own commands (`finish`, `apply-patch`, `apply_patch`
+and `git`). The error SHALL name `lakeija.json`, the command, and what it would shadow. The
+agent library SHALL apply the same check when a run starts and end the run with outcome `error`
+and that message before the first model request.
 #### Scenario: A builtin
 
 - **WHEN** `lakeija.json` registers `cd`
@@ -55,7 +54,7 @@ the run with outcome `error` and that message before the first model request.
 
 #### Scenario: lakeija's own
 
-- **WHEN** `lakeija.json` registers `finish` or `apply-patch`
+- **WHEN** `lakeija.json` registers `finish`, `apply-patch`, `apply_patch` or `git`
 - **THEN** loading fails, naming it as a lakeija command
 
 #### Scenario: A library host skips the loader
