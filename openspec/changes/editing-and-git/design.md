@@ -9,8 +9,13 @@
 - **Reviewed commit:** 2d77f68
 - **Git decision:** the operator, 2026-12-09, through the project orchestrator: "option 1, host
   git inside a bubblewrap jail with a hardened environment, read-only, Linux only for now."
-  Verticals 5 and 6 are brought in line with it below and await the project orchestrator's
-  review before workers start on them.
+  Verticals 5 and 6 are brought in line with it below.
+- **Verticals 5 and 6:** approved by the project orchestrator of lakeija in the operator's
+  place, 2026-12-10: "verticals 5 and 6 APPROVED at f1ca7b4, with two small amendments to fold
+  into the plan before the worker starts (no second review needed)". The amendments are a
+  validated gitdir and commondir before binding, and two documented limits (containers,
+  alternates). Both are folded in below.
+- **Reviewed commit (verticals 5 and 6):** f1ca7b4, plus the two amendments
 - **Shared with the config change:** `HostCommand::run_in(&self, ctx: HostContext<'_>, args,
   stdin) -> HostCommandOutput`, with a default body that calls `run`. `HostContext { cwd: &str,
   files: &dyn ShellFiles }`. config adopted it in its commit 3637fd9. Whichever change merges
@@ -216,7 +221,16 @@ How each case the review asked about is handled:
 - **A `.git` that is a file** (a worktree or submodule). The adapter reads `gitdir:` (absolute,
   or relative to the file) and the gitdir's `commondir`. Each one that resolves outside the
   project is bound read-only at its host path. A gitdir inside the project is reached through
-  `/work`.
+  `/work`. Both are validated before binding:
+  - the gitdir is bound only if it is a directory holding `HEAD`;
+  - the commondir is bound only if it is a directory holding `objects/`.
+
+  Otherwise nothing outside the project is bound, and git answers `not a git repository`.
+  Without the check, a `.git` file saying `gitdir: /home/x/.ssh` would get that directory
+  bound into the jail and readable with `diff --no-index`.
+- **Alternates.** Objects reached through `objects/info/alternates` outside the project or the
+  commondir are not bound, so such a repository reads as incomplete (missing objects). This is
+  documented, not handled.
 - **No repository.** `git` stays registered and git's own `fatal: not a git repository`
   answers. That is plain, and registration does not depend on the project. A repository above
   the project directory is not visible, by design.
@@ -310,8 +324,11 @@ the confinement. They are `cfg(target_os = "linux")`. On other systems one test 
   `/etc` is not bound beyond `ld.so.cache`. If a distribution's git needs more of `/etc`, the
   vertical adds the single file, never the directory.
 - **[Portability]** No git on macOS, on hosts without userns, or on Ubuntu with the AppArmor
-  default unless an admin allows userns for `bwrap`. → It says so plainly (exit 126 and the
-  reason), and the README names the requirement and the sysctl.
+  default unless an admin allows userns for `bwrap`. Inside most containers (Docker's default
+  seccomp profile, no userns) the jail cannot be set up either. → It says so plainly (exit 126
+  and the reason), and the README names the requirement, the sysctl and the container limit.
+- **[Alternates]** A repository whose `objects/info/alternates` points outside the project or
+  the commondir reads as incomplete inside the jail. Documented in the README; no code.
 - **[Stale index stat]** `status` without the index refresh is slower on a large tree. Accepted.
 - **[bwrap version drift]** Only long-standing flags are used (`--unshare-all`,
   `--die-with-parent`, `--ro-bind-try`, `--clearenv`, all in bubblewrap 0.4 and later).

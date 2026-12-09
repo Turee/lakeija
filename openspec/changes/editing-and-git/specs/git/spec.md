@@ -55,6 +55,11 @@ their host paths; the system directories git needs, read-only; a throwaway `/tmp
 - **WHEN** the shell runs `git commit --allow-empty -m x`, `git checkout -b other` and `git config user.name x` on a temp repository
 - **THEN** each exits non-zero with git's read-only error, and every file under the repository's `.git` and its working tree is byte-for-byte unchanged
 
+#### Scenario: A .git file pointing at a non-repository
+
+- **WHEN** the project's `.git` is a file saying `gitdir: <a directory outside the project without HEAD>`, and that directory holds a file `secret`, and the shell runs `git diff --no-index <that directory>/secret /dev/null` and `git log`
+- **THEN** the directory is not bound into the jail: the first command does not print the secret's content, and `git log` exits 128 with `not a git repository`
+
 #### Scenario: Host files stay unreadable
 
 - **WHEN** the shell runs `git diff --no-index <a file in the home directory> /dev/null`
