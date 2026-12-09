@@ -127,8 +127,9 @@ The README documents the command with an example, next to bashkit's `patch`.
 
 The `git` host command (public, built from the project directory) runs the host's git inside
 bubblewrap as the design says, with the model's args, stdin and exit code passed through. It
-probes the jail once and says plainly when it is unavailable. `flake.nix` adds bubblewrap, and CI
-lifts the AppArmor userns restriction before the tests.
+probes the jail once and says plainly when it is unavailable. It is Linux only: elsewhere it
+answers 126 without spawning anything. `flake.nix` adds bubblewrap to the Linux dev shell, and
+CI lifts the AppArmor userns restriction before the tests.
 
 **Acceptance:**
 
@@ -137,9 +138,10 @@ lifts the AppArmor userns restriction before the tests.
 - [ ] 5.3 A repository whose config defines a `!` alias and a filter driver, and `git -c 'alias.y=!...'`, cannot write a marker in the project or a host temp dir, cannot print a file outside the project, and leave the repository unchanged
 - [ ] 5.4 `ls-remote` over https fails without network, also with `-c protocol.allow=always`; `GIT_DIR` and `GIT_EXTERNAL_DIFF` exported in the shell do not reach git
 - [ ] 5.5 A worktree project (`.git` is a file) lists its commits; a non-repository gives git's `not a git repository` with exit 128; a working directory outside `/work` exits 128 with the design's message
-- [ ] 5.6 With a missing `bwrap`, `git log` exits 126 with `git: not available on this host:` and the reason, and no git process runs
+- [ ] 5.6 With a missing `bwrap`, `git log` exits 126 with `git: not available on this host:` and the reason, and no git process runs; the same answer, naming Linux, is what a non-Linux build gives (a `cfg(not(target_os = "linux"))` test)
 - [ ] 5.7 A git command over the shell's timeout is killed, and the shell answers the next command
-- [ ] 5.8 `nix develop` provides `bwrap`, and the CI workflow is green on the pushed branch with the git tests run, not skipped
+- [ ] 5.8 `nix develop` provides `bwrap` on Linux, and the flake still evaluates for Darwin (`nix flake check --no-build` or `nix eval` of the Darwin dev shell); the CI workflow is green on the pushed branch with the git tests run, not skipped
+- [ ] 5.9 The jail's environment holds only the variables the design lists: a test runs `git var -l` or `git -c alias.e='!env' e` and finds no variable of lakeija's own environment (a marker variable set for the test) and none of the virtual shell's
 
 ## 6. git in the run, prompt and README <a id="v6-git-in-the-run-prompt-and-readme"></a>
 

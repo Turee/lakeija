@@ -7,6 +7,10 @@
   (`apply_patch` as a second name) is approved. Open questions 1 and 2 (git confinement and
   the escape acceptance) wait for the operator.
 - **Reviewed commit:** 2d77f68
+- **Git decision:** the operator, 2026-12-09, through the project orchestrator: "option 1, host
+  git inside a bubblewrap jail with a hardened environment, read-only, Linux only for now."
+  Verticals 5 and 6 are brought in line with it below and await the project orchestrator's
+  review before workers start on them.
 - **Shared with the config change:** `HostCommand::run_in(&self, ctx: HostContext<'_>, args,
   stdin) -> HostCommandOutput`, with a default body that calls `run`. `HostContext { cwd: &str,
   files: &dyn ShellFiles }`. config adopted it in its commit 3637fd9. Whichever change merges
@@ -178,9 +182,22 @@ bwrap --unshare-all --die-with-parent --new-session
       --setenv GIT_OPTIONAL_LOCKS 0  --setenv GIT_PAGER cat  --setenv PAGER cat
       --setenv GIT_TERMINAL_PROMPT 0
       --setenv GIT_CONFIG_COUNT/KEY_n/VALUE_n  core.hooksPath=/dev/null core.fsmonitor=false
+                                               core.pager=cat credential.helper=
                                                protocol.allow=never safe.directory=*
       -- <git> <model's args>
 ```
+
+Where the programs come from. `bwrap` and `git` are looked up once, when the command is built,
+on lakeija's own `PATH`, never on the model's. `git` is resolved through its symlinks to its
+real path, so that the jail binds the directory it really lives in. In the jail, `PATH` holds
+that directory, then `/usr/bin:/bin`.
+
+The environment is hardened. `--clearenv` drops every variable of lakeija's own environment
+before the jail starts: `GIT_*`, `LD_PRELOAD`/`LD_LIBRARY_PATH`, `SSH_*`, proxy variables,
+`HOME`, `XDG_*`. Only the variables listed above are set. The virtual shell's variables never
+reach the process at all, since the command builds its environment from nothing. The
+`GIT_CONFIG_COUNT` entries have the same weight as `-c`. They override repository config
+for hooks, fsmonitor, the pager, credential helpers and transports. `/proc` is not mounted.
 
 How each case the review asked about is handled:
 
@@ -204,9 +221,19 @@ How each case the review asked about is handled:
   answers. That is plain, and registration does not depend on the project. A repository above
   the project directory is not visible, by design.
 - **Jail unavailable.** On the first call, `bwrap ... -- <git> --version` is probed once per
-  run. If it fails (no `bwrap`, no `git`, userns refused, not Linux), every call exits 126 with
-  `git: not available on this host: <reason>; git needs Linux with bubblewrap (bwrap) and
-  unprivileged user namespaces`. There is never an unjailed fallback.
+  run. If it fails, every call exits 126 with `git: not available on this host: <reason>; git
+  needs Linux with bubblewrap (bwrap) and unprivileged user namespaces`. The reasons:
+  - `bwrap` is not on the PATH;
+  - `git` is not on the PATH;
+  - bwrap's setup failed, quoting bwrap's own stderr line (typically userns refused, with the
+    Ubuntu sysctl named).
+
+  A later call whose jail setup fails also exits 126 with bwrap's message. There is never an
+  unjailed fallback.
+- **macOS and other systems.** The jail is compiled for Linux only (`cfg(target_os =
+  "linux")`). Elsewhere `git` stays registered and every call exits 126 with `git: not
+  available on this host: git runs only on Linux for now (this host is <os>)`. Nothing is
+  spawned.
 - **Working directory.** It must lie under `/work`, and it is the same path inside the jail.
   Elsewhere the command exits 128 with `fatal: git runs only on the project under /work`.
 - **Timeout and cancellation.** The command uses `tokio::process` with `kill_on_drop`. When
@@ -244,11 +271,14 @@ same name, and `finish` still wins over everything. The `git` command is built f
 
 ### 6. Dev shell and CI
 
-`flake.nix` adds `pkgs.bubblewrap`. Ubuntu 24.04 restricts unprivileged user namespaces through
+`flake.nix` adds `pkgs.bubblewrap` to the dev shell on Linux only
+(`lib.optionals pkgs.stdenv.isLinux`), because the flake also serves Darwin, where bubblewrap
+does not build. Ubuntu 24.04 restricts unprivileged user namespaces through
 AppArmor, and GitHub runners do too, so CI runs `sudo sysctl -w
 kernel.apparmor_restrict_unprivileged_userns=0` before the tests. The git tests need the jail and
 fail loudly without it. They are not skipped quietly, so CI cannot pass without having tested
-the confinement.
+the confinement. They are `cfg(target_os = "linux")`. On other systems one test checks the
+"runs only on Linux" answer instead.
 
 ## Test Seams
 
@@ -294,20 +324,13 @@ the confinement.
 
 ## Open Questions
 
-1. **Git confinement: with the operator.** The bubblewrap jail (C) is recommended, but it adds a
-   sandbox of lakeija's own and a Linux-only command. The operator had decided earlier that
-   lakeija ships no sandbox and that git needs no allowlist. The project orchestrator put the
-   question to the operator on 2026-12-09, with (C) as its recommendation, and this plan is
-   drafted on (C). If the answer takes time, verticals 1 to 4 can ship without the git track. If
-   git is dropped or moved to a change of its own, these move with it:
-   - the `git` spec;
-   - the shell delta `No network and no host processes`;
-   - the `git` parts of the two agent-loop requirements;
-   - verticals 5 and 6.
+None left.
 
-Settled by the project orchestrator, 2026-12-09:
+Settled:
 
-- apply-patch takes the `*** Begin Patch` envelope, `apply_patch` is registered as a second
-  name, and bashkit's `patch` is left as it is.
-- If (C) is chosen, the escape acceptance reads "whatever git runs stays in the jail", as in the
-  `git` spec.
+- apply-patch: the `*** Begin Patch` envelope, `apply_patch` as a second name, and bashkit's
+  `patch` left as it is (project orchestrator, 2026-12-09).
+- Git confinement: option C, the bubblewrap jail with a hardened environment, read-only and Linux
+  only for now (the operator, 2026-12-09).
+- The escape acceptance reads "whatever git runs stays in the jail", as in the `git` spec
+  (project orchestrator, 2026-12-09, for C).
