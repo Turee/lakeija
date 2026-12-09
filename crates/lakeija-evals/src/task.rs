@@ -192,12 +192,15 @@ pub async fn prove_task(task: &Task) -> Result<(), String> {
         }
         Ok((root, work))
     };
+    // A task that is answered in words has its solution leave the answer in
+    // `$HOME/reason.txt`; the check then sees it as the run's reason.
     let check = async |work: &Path, root: &Path| {
+        let reason = std::fs::read_to_string(root.join("reason.txt")).unwrap_or_default();
         run_script(
             &task.check(),
             work,
             root,
-            &script_env(task, outcome, ""),
+            &script_env(task, outcome, &reason),
             timeout,
         )
         .await

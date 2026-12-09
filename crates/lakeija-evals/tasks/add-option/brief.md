@@ -1,0 +1,1 @@
+`bin/linecount` prints a progress line and then the line count of a file. Add a `--quiet` option (and the short form `-q`) that leaves out the progress line and prints only the result line. Without the option nothing changes. The usage text and the README must describe the new option.

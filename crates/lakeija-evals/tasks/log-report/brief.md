@@ -1,0 +1,1 @@
+`app.log` is the log of one day. Write `report.txt` in the project directory with one line per error code that appears on `ERROR` lines: the number of times it appears, a space, then the code. Order the lines by count, highest first, and codes with the same count alphabetically. Codes that only appear on other levels do not belong in the report.

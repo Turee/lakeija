@@ -1,0 +1,1 @@
+The shell function `fmt_row` is used in several places in this project, and its name is misleading. Rename it to `render_row` everywhere: its definition, every call and the documentation. No mention of the old name may remain, and the programs must keep printing exactly what they print now.

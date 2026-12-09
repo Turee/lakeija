@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+usage() {
+    cat <<'U'
+Usage: linecount [--help] FILE
+
+Count the lines of FILE.
+
+Options:
+  --help    show this text
+U
+}
+
+file=
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --help) usage; exit 0 ;;
+        -*) echo "linecount: unknown option $1" >&2; usage >&2; exit 2 ;;
+        *) file="$1" ;;
+    esac
+    shift
+done
+[ -n "$file" ] || { usage >&2; exit 2; }
+
+echo "Counting lines in $file..."
+echo "$(wc -l < "$file") $file"

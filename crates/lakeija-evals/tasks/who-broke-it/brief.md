@@ -1,0 +1,1 @@
+`./total.sh 12 15 18` prints 40 today, but the sum of its arguments is 45. The script used to be right. This project is a git repository: find the commit that introduced the bug and tell me its subject line. Do not change any files.
