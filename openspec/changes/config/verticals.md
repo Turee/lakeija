@@ -75,7 +75,7 @@ and `budget`. The prompt mentions `/task/budget`. The CLI passes the two new bud
 - **Verified with:** integration tests in `lakeija-agent` that start real processes from the real shell over temp projects, and loop tests with `ScriptedModel`
 - **Blocked by:** 2
 - **Issue:** #23
-- **Specs:** registered-commands: No shadowing (the library-host scenario and `shadowed()`); Calling a command by its name; Where the process runs; Timeout and output of a command; Commands listed for the model. shell: No network and no host processes; Host commands know the working directory. budgets: Running out ends the run (during a command). agent-loop: The system prompt and the brief
+- **Specs:** registered-commands: No shadowing (the library-host scenario and `shadowed()`); Calling a command by its name; Where the process runs; Timeout and output of a command; Commands listed for the model. shell: No network and no host processes; Host commands know the working directory; lakeija.json is read-only. budgets: Running out ends the run (during a command). agent-loop: The system prompt and the brief
 - **Human step:** None
 
 `HostCommand` gains the defaulted `run_in(ctx: HostContext, args, stdin)`, `HostContext` carrying the shell's cwd (see design: shared with editing-and-git). A registered-command host command
@@ -84,6 +84,8 @@ the `LAKEIJA_*`-free env, stdin from the pipe, a timeout that kills the group (a
 that does the same), exit codes 124/127/128+n, output cut to its budget. `ShellOptions` takes
 `commands`; `lakeija_agent::shadowed(name)` answers from lakeija's own names, bash reserved words, bash builtins and bashkit's own names;
 `run` refuses a shadowing command before the first request. The prompt lists the commands.
+`GitGuardFs` also protects `/work/lakeija.json` (one more path next to the `.git` rule, an
+additive edit; amendment approved 2026-12-10).
 
 **Acceptance:**
 
@@ -92,7 +94,8 @@ that does the same), exit codes 124/127/128+n, output cut to its budget. `ShellO
 - [ ] 3.3 `shadowed()` names the right list for `finish`, `apply-patch`, `git`, `if`, `cd`, `grep`, `make`, and returns none for `tests` and `cc`
 - [ ] 3.4 The whole-loop test: the scripted model calls a registered command by name and gets the real process's output, then finishes `done`
 - [ ] 3.5 `finish` and every skeleton test work unchanged; no bashkit type outside the adapter
-- [ ] 3.6 The checks pass
+- [ ] 3.6 Every scenario of the shell requirement "lakeija.json is read-only" has a passing test, and the `.git` tests still pass
+- [ ] 3.7 The checks pass
 
 ## 4. Registered commands from lakeija.json <a id="v4-registered-commands-from-lakeija-json"></a>
 
@@ -130,7 +133,8 @@ working directory, env, timeout and output, the reserved names); the budgets wit
 `/task/budget`; and the sandboxing section: registered commands run unsandboxed with the user's
 rights unless the argv is wrapped in a sandbox of the user's choice, with a short bubblewrap
 example for Linux and a container example, both marked as examples to adapt, and the advice to
-read a cloned project's `lakeija.json` first. The "coming" notes in Ideas are updated.
+read a cloned project's `lakeija.json` first; that `lakeija.json` is read-only to the model, but
+registered build and test commands still run project code the model can edit. The "coming" notes in Ideas are updated.
 
 **Acceptance:**
 
