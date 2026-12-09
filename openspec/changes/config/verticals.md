@@ -89,13 +89,13 @@ additive edit; amendment approved 2026-12-10).
 
 **Acceptance:**
 
-- [ ] 3.1 Every scenario of the `registered-commands` spec except those needing `lakeija.json` has a passing test against the real shell
-- [ ] 3.2 After a timeout, and after the wall-time budget ends a run during a command, no process the command started is alive (checked by pid)
-- [ ] 3.3 `shadowed()` names the right list for `finish`, `apply-patch`, `git`, `if`, `cd`, `grep`, `make`, and returns none for `tests` and `cc`
-- [ ] 3.4 The whole-loop test: the scripted model calls a registered command by name and gets the real process's output, then finishes `done`
-- [ ] 3.5 `finish` and every skeleton test work unchanged; no bashkit type outside the adapter
-- [ ] 3.6 Every scenario of the shell requirement "lakeija.json is read-only" has a passing test, and the `.git` tests still pass
-- [ ] 3.7 The checks pass
+- [x] 3.1 Every scenario of the `registered-commands` spec except those needing `lakeija.json` has a passing test against the real shell
+- [x] 3.2 After a timeout, and after the wall-time budget ends a run during a command, no process the command started is alive (checked by pid)
+- [x] 3.3 `shadowed()` names the right list for `finish`, `apply-patch`, `git`, `if`, `cd`, `grep`, `make`, and returns none for `tests` and `cc`
+- [x] 3.4 The whole-loop test: the scripted model calls a registered command by name and gets the real process's output, then finishes `done`
+- [x] 3.5 `finish` and every skeleton test work unchanged; no bashkit type outside the adapter
+- [x] 3.6 Every scenario of the shell requirement "lakeija.json is read-only" has a passing test, and the `.git` tests still pass
+- [x] 3.7 The checks pass
 
 ## 4. Registered commands from lakeija.json <a id="v4-registered-commands-from-lakeija-json"></a>
 
