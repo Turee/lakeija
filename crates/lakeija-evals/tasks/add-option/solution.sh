@@ -1,0 +1,2 @@
+sed -i 's/^file=$/file=\nquiet=0/; s/^        --help) usage; exit 0 ;;/        --help) usage; exit 0 ;;\n        --quiet|-q) quiet=1 ;;/; s/^Usage: linecount \[--help\] FILE/Usage: linecount [--help] [--quiet] FILE/; s/^  --help    show this text/  --help    show this text\n  --quiet, -q  print only the result line/; s/^echo "Counting lines/[ $quiet = 1 ] || echo "Counting lines/' bin/linecount
+printf '\nWith `--quiet` (or `-q`) the progress line is left out.\n' >> README.md

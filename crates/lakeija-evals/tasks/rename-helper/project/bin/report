@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+here="$(dirname "$0")/.."
+. "$here/lib/table.sh"
+. "$here/lib/summary.sh"
+summary 3 120
+table owner=ana state=open
+fmt_row "done" "yes"
