@@ -572,6 +572,155 @@ mod linux {
             "{result:?}"
         );
     }
+
+    // Requirement: git apply edits through apply-patch, git apply options,
+    // git apply answers like git
+
+    fn read(dir: &Path, name: &str) -> String {
+        fs::read_to_string(dir.join(name)).unwrap()
+    }
+
+    const A_DIFF: &str = "--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n";
+
+    fn heredoc(command: &str, text: &str) -> String {
+        format!("{command} <<'EOF'\n{text}EOF\n")
+    }
+
+    #[tokio::test]
+    async fn git_apply_from_a_subdirectory_and_verbose() {
+        let fx = Fixture::new();
+        put(&fx.project, "src/a.txt", "one\ntwo\n");
+        let diff = "--- a/src/a.txt\n+++ b/src/a.txt\n@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n";
+        let mut shell = shell(&fx.project).await;
+        let result = shell
+            .run(&format!("cd src && {}", heredoc("git apply", diff)))
+            .await;
+        assert_eq!(result.exit_code, 0, "{result:?}");
+        assert_eq!(result.stdout, "");
+        assert_eq!(read(&fx.project, "src/a.txt"), "one\nTWO\n");
+        let again = "--- a/src/a.txt\n+++ b/src/a.txt\n@@ -1,2 +1,2 @@\n one\n-TWO\n+two\n";
+        let result = shell.run(&heredoc("git apply -v", again)).await;
+        assert_eq!(result.exit_code, 0, "{result:?}");
+        assert_eq!(result.stdout, "M src/a.txt\n");
+    }
+
+    #[tokio::test]
+    async fn git_apply_check_with_a_failing_hunk() {
+        let fx = Fixture::new();
+        put(&fx.project, "a.txt", "x\ny\n");
+        put(&fx.project, "fix.diff", A_DIFF);
+        let mut shell = shell(&fx.project).await;
+        let result = shell.run("git apply --check fix.diff").await;
+        assert_eq!(result.exit_code, 1, "{result:?}");
+        assert!(result.stderr.starts_with("error: "), "{result:?}");
+        assert!(result.stderr.contains("a.txt"), "{result:?}");
+        assert!(result.stderr.contains("hunk"), "{result:?}");
+        assert_eq!(read(&fx.project, "a.txt"), "x\ny\n");
+
+        put(&fx.project, "a.txt", "one\ntwo\n");
+        let result = shell.run("git apply --check fix.diff").await;
+        assert_eq!(result.exit_code, 0, "{result:?}");
+        assert_eq!(result.stdout, "");
+        assert_eq!(read(&fx.project, "a.txt"), "one\ntwo\n");
+
+        put(
+            &fx.project,
+            "bad.diff",
+            "--- a/a.txt\n+++ b/a.txt\n@@ nonsense\n",
+        );
+        let result = shell.run("git apply bad.diff").await;
+        assert_eq!(result.exit_code, 128, "{result:?}");
+        assert!(result.stderr.starts_with("error: "), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn git_apply_unsupported_option_and_several_files() {
+        let fx = Fixture::new();
+        put(&fx.project, "a.txt", "one\ntwo\n");
+        put(&fx.project, "b.txt", "b\n");
+        put(&fx.project, "a.diff", A_DIFF);
+        put(
+            &fx.project,
+            "b.diff",
+            "--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-nope\n+B\n",
+        );
+        put(
+            &fx.project,
+            "b2.diff",
+            "--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-b\n+B\n",
+        );
+        let mut shell = shell(&fx.project).await;
+        let result = shell.run("git apply --3way a.diff").await;
+        assert_eq!(result.exit_code, 129, "{result:?}");
+        assert!(result.stderr.contains("--3way"), "{result:?}");
+        assert_eq!(read(&fx.project, "a.txt"), "one\ntwo\n");
+
+        let result = shell.run("git apply a.diff b.diff").await;
+        assert_eq!(result.exit_code, 1, "{result:?}");
+        assert_eq!(read(&fx.project, "a.txt"), "one\ntwo\n");
+        assert_eq!(read(&fx.project, "b.txt"), "b\n");
+
+        let result = shell.run("git apply a.diff b2.diff").await;
+        assert_eq!(result.exit_code, 0, "{result:?}");
+        assert_eq!(read(&fx.project, "a.txt"), "one\nTWO\n");
+        assert_eq!(read(&fx.project, "b.txt"), "B\n");
+    }
+
+    #[tokio::test]
+    async fn git_apply_without_a_jail() {
+        let fx = Fixture::new();
+        two_commits(&fx.project);
+        put(
+            &fx.project,
+            "fix.diff",
+            "--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n",
+        );
+        let tools = fx.outside("tools");
+        let git =
+            GitCommand::with_programs(&fx.project, tools.join("no-git"), tools.join("no-bwrap"));
+        let mut shell = shell_with(&fx.project, git, None).await;
+        let result = shell.run("git apply fix.diff").await;
+        assert_eq!(result.exit_code, 0, "{result:?}");
+        assert_eq!(read(&fx.project, "a.txt"), "one\nTWO\n");
+        let result = shell.run("git log").await;
+        assert_eq!(result.exit_code, 126, "{result:?}");
+
+        let hook = "--- /dev/null\n+++ b/.git/hooks/pre-commit\n@@ -0,0 +1 @@\n+evil\n";
+        let result = shell.run(&heredoc("git apply", hook)).await;
+        assert_eq!(result.exit_code, 1, "{result:?}");
+        assert!(
+            result.stderr.contains(".git cannot be written"),
+            "{result:?}"
+        );
+        assert!(!fx.project.join(".git/hooks/pre-commit").exists());
+
+        let result = shell
+            .run(&format!("cd /tmp && {}", heredoc("git apply", A_DIFF)))
+            .await;
+        assert_eq!(result.exit_code, 128, "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn git_apply_fuzzy_and_empty_input() {
+        let fx = Fixture::new();
+        put(&fx.project, "a.txt", "a\nb\nc\n");
+        let mut shell = shell(&fx.project).await;
+        let diff = "--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n a\n invented\n-b\n+B\n c\n";
+        let result = shell.run(&heredoc("git apply", diff)).await;
+        assert_eq!(result.exit_code, 0, "{result:?}");
+        assert_eq!(result.stdout, "");
+        assert!(
+            result
+                .stderr
+                .starts_with("warning: fuzzy a.txt hunk 1 of 1"),
+            "{result:?}"
+        );
+        assert_eq!(read(&fx.project, "a.txt"), "a\nB\nc\n");
+
+        let result = shell.run("git apply < /dev/null").await;
+        assert_eq!(result.exit_code, 128, "{result:?}");
+        assert!(result.stderr.starts_with("error: "), "{result:?}");
+    }
 }
 
 #[cfg(not(target_os = "linux"))]

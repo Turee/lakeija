@@ -406,6 +406,112 @@ impl HostCommand for ApplyPatch {
     }
 }
 
+/// The options `git apply` takes, for the message that refuses another.
+const GIT_APPLY_OPTIONS: &str = "--check, -v/--verbose, -p1, --recount, --unidiff-zero, \
+--whitespace=<any>, --ignore-whitespace, --ignore-space-change";
+
+/// `git apply`: the same engine as `apply-patch`, with git's options, wording
+/// and exit codes. Patch paths are relative to `/work`; patch files are
+/// relative to the working directory. Several patches are applied together.
+pub(crate) async fn git_apply(
+    ctx: HostContext<'_>,
+    args: &[String],
+    stdin: Option<&str>,
+) -> CommandResult {
+    fn err(message: impl std::fmt::Display, exit_code: i32) -> CommandResult {
+        CommandResult::error(format!("error: {message}\n"), exit_code)
+    }
+    if !(ctx.cwd() == "/work" || ctx.cwd().starts_with("/work/")) {
+        return CommandResult::error("fatal: git runs only on the project under /work\n", 128);
+    }
+    let mut check = false;
+    let mut verbose = false;
+    let mut inputs: Vec<&str> = Vec::new();
+    let mut options_done = false;
+    for arg in args {
+        let arg = arg.as_str();
+        if options_done || arg == "-" || !arg.starts_with('-') {
+            inputs.push(arg);
+            continue;
+        }
+        match arg {
+            "--" => options_done = true,
+            "--check" => check = true,
+            "-v" | "--verbose" => verbose = true,
+            "-p1"
+            | "--recount"
+            | "--unidiff-zero"
+            | "--ignore-whitespace"
+            | "--ignore-space-change" => {}
+            _ if arg.starts_with("--whitespace=") => {}
+            _ => {
+                return CommandResult::error(
+                    format!(
+                        "error: unsupported option `{arg}`; git apply here takes: \
+                         {GIT_APPLY_OPTIONS}\n"
+                    ),
+                    129,
+                );
+            }
+        }
+    }
+    let mut texts: Vec<(String, String)> = Vec::new();
+    if inputs.is_empty() || inputs == ["-"] {
+        texts.push(("<stdin>".into(), stdin.unwrap_or("").to_owned()));
+    } else {
+        for file in inputs {
+            if file == "-" {
+                texts.push(("<stdin>".into(), stdin.unwrap_or("").to_owned()));
+                continue;
+            }
+            let path = normalise(ctx.cwd(), file);
+            match ctx.files().read(&path).await {
+                Ok(bytes) => texts.push((
+                    file.to_owned(),
+                    String::from_utf8_lossy(&bytes).into_owned(),
+                )),
+                Err(error) => return err(format!("can't open patch '{file}': {error}"), 128),
+            }
+        }
+    }
+    let mut all_ops = Vec::new();
+    let mut format = PatchFormat::GitDiff;
+    for (name, text) in &texts {
+        let (found, ops) = parse(text);
+        match ops {
+            Ok(ops) => {
+                format = found;
+                all_ops.extend(ops);
+            }
+            Err(PatchError::Parse(message)) => return err(format!("{name}: {message}"), 128),
+            Err(PatchError::Refused(message)) => return err(format!("{name}: {message}"), 1),
+            Err(PatchError::NoPatch) => {
+                return err(format!("{name}: {}", NO_PATCH.trim_end()), 128);
+            }
+        }
+    }
+    let planned = match plan(ctx.files(), "/work", format, &all_ops).await {
+        Ok(planned) => planned,
+        Err(message) => return err(message, 1),
+    };
+    let Planned {
+        changes,
+        report,
+        fuzzy,
+    } = planned;
+    if !check && let Err(message) = write_all(ctx.files(), changes).await {
+        return err(message, 1);
+    }
+    CommandResult {
+        stdout: if verbose { report } else { String::new() },
+        stderr: fuzzy
+            .iter()
+            .map(|line| format!("warning: {line}\n"))
+            .collect(),
+        exit_code: 0,
+    }
+}
+
 /// How the planner's messages name an operation, in the patch's own format.
 struct Wording {
     envelope: bool,
