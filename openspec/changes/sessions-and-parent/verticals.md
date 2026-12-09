@@ -125,10 +125,10 @@ warning on stderr.
 
 **Acceptance:**
 
-- [ ] 4.1 Every scenario of both requirements has a passing test
-- [ ] 4.2 With `--progress jsonl`, a config error and a session error still leave stderr as JSON lines only
-- [ ] 4.3 `sessions list` with no sessions directory yet prints nothing and exits 0
-- [ ] 4.4 The checks pass
+- [x] 4.1 Every scenario of both requirements has a passing test
+- [x] 4.2 With `--progress jsonl`, a config error and a session error still leave stderr as JSON lines only
+- [x] 4.3 `sessions list` with no sessions directory yet prints nothing and exits 0
+- [x] 4.4 The checks pass
 
 ## 5. README: parent protocol and sessions <a id="v5-readme-parent-protocol-and-sessions"></a>
 
