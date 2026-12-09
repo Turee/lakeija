@@ -9,6 +9,14 @@
   made with, never a URL or key (D8, spec). Open Question 2 decided; Open Question 1 goes to the
   operator and blocks only vertical 7.
 - **Reviewed commit:** ed215f7, plus the notes
+- **Scope change:** Approved by the project orchestrator of lakeija in the operator's place,
+  2026-12-09: "evals: OK from the project orchestrator (2026-12-09): open the PR without
+  vertical 7. Move the first real run to a follow-up issue on Turee/lakeija (what to run, what is
+  needed from the operator: endpoint, small and large model, repeats; the summary.md is committed
+  only after the operator has seen it), record the scope change in design.md and verticals.md as
+  an appended approval, close #50 as moved with a link to the new issue, and say it in the PR
+  body." Vertical 7 moved to #51; it is no longer part of this change's acceptance.
+- **Reviewed commit:** 21ac5ec
 
 <!-- Never infer approval from this file existing. After a change to behaviour, scope,
      acceptance, blockers or a tier, append a new approval below the old one. In this project the
@@ -322,7 +330,7 @@ Existing seams first:
 
 1. **Endpoints and models (operator).** Which endpoint(s) and which small and large model should
    the first runs use, and how many repeats? Nothing about this goes into the repository. The
-   answer is needed only for the human step (vertical 6).
+   answer is needed only for the first real run, moved to #51.
 2. ~~Commit results?~~ Decided by the project orchestrator: commit `summary.md` only (model
    names, no endpoints, no transcripts) under `crates/lakeija-evals/results/`, and only after
    the operator has seen the first one.
