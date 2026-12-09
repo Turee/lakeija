@@ -86,3 +86,15 @@ fn the_examples_validate_and_load() {
     assert_eq!(config.budgets.max_turns, 300);
     assert!(config.commands.contains_key("tests"));
 }
+
+#[test]
+fn the_readme_holds_the_examples_verbatim() {
+    let readme = repository("README.md");
+    for file in ["examples/config.json", "examples/lakeija.json"] {
+        let block = format!("```json\n{}```\n", repository(file));
+        assert!(
+            readme.contains(&block),
+            "README.md must hold {file} verbatim in a json block"
+        );
+    }
+}
