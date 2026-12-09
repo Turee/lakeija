@@ -56,6 +56,9 @@ transcript.
   EOF
   ```
 
+- **Sessions.** Every run is kept, so that a parent can carry it on with an answer, more budget
+  or a retry. See [Sessions](#sessions).
+
 ## git
 
 The model reads history with `git` in the shell: `git log`, `git diff`, `git show`,
@@ -334,13 +337,15 @@ lakeija run --dir ./my-project --brief ./brief.md
 When the run ends, stdout carries exactly one JSON object and nothing else:
 
 ```json
-{"outcome":"done","reason":"added the test","turns":6,"usage":{"input_tokens":1234,"output_tokens":567}}
+{"outcome":"done","reason":"added the test","turns":6,"usage":{"input_tokens":1234,"output_tokens":567},"session":"01a259d7-134e-735e-90cb-575a6fe8ac80"}
 ```
 
 - `outcome` is one of `done`, `failed`, `ask`, `budget_exhausted` or `error`.
 - `reason` is the text the model gave to `finish`, or the harness's own explanation.
 - `turns` is the number of model requests made. See [Budgets](#budgets).
 - `usage` is the input and output tokens summed over those requests.
+- `session` is the id of the run's session, for [`lakeija resume`](#parent-protocol). It is left
+  out only when the command failed before a session existed.
 
 Progress goes to stderr while the run goes on: each command the model runs with a `$` prefix,
 its exit code as `[exit N]`, and the model's text.
@@ -358,6 +363,93 @@ its exit code as `[exit N]`, and the model's text.
 
 A missing model setting or a config error still prints a JSON result, with outcome `error`, and
 says what is wrong on stderr. For a missing model setting that is the variable and the key.
+
+## Parent protocol
+
+A parent runs lakeija, branches on the exit code, and carries the run on with `lakeija resume`
+when the run needs more. The session's id is the result's `session`, and on stderr it is the line
+`lakeija: session <id>` (or the `session` event with `--progress jsonl`).
+
+1. Start the run with `lakeija run --dir <PATH> <BRIEF>...`, or `--brief <FILE>`. Read stdout
+   as one JSON object.
+2. Branch on the exit code:
+
+   | Code | Outcome            | What the parent does                                                                                  |
+   |------|--------------------|-------------------------------------------------------------------------------------------------------|
+   | 0    | `done`             | The task is complete. Resume only to follow up.                                                       |
+   | 1    | `failed`           | The model gave up; `reason` says why. Resume with a new message to try again, or stop.                |
+   | 2    | usage error        | The command was wrong. No session exists, so there is nothing to resume.                              |
+   | 3    | `error`            | A model failure or a config error. Fix the cause, then resume with `continue` or retry.              |
+   | 4    | `ask`              | The model has a question, and `reason` is it. Resume with the answer.                                 |
+   | 5    | `budget_exhausted` | Resume with `continue` for a fresh budget. The config's budgets apply again to that invocation.       |
+
+3. Resume with `lakeija resume --dir <PATH> <SESSION> <MESSAGE>...`. The message is the answer or
+   `continue`; `--message <FILE>` or `--message -` reads it from a file or stdin instead. Resume
+   works whatever the last outcome was, and gives the same result and exit codes as `run`.
+
+A session belongs to one project directory, so resume with the same `--dir`; another directory
+exits 3. One process holds a session at a time: a resume while another has it exits 3 with
+"in use".
+
+This shell loop answers each `ask` until the run ends another way. `brief` holds the brief, and
+`answer` is the parent's own function that turns a question into a reply:
+
+```sh
+out=$(lakeija run --dir . "$brief"); code=$?
+while [ "$code" = 4 ]; do
+  session=$(jq -r .session <<<"$out"); question=$(jq -r .reason <<<"$out")
+  out=$(lakeija resume --dir . "$session" "$(answer "$question")"); code=$?
+done
+```
+
+### Following a run
+
+`--progress jsonl` on `run` and `resume` writes stderr as one JSON object per line, and nothing
+else. Stdout is still the one JSON result.
+
+| `event`        | Fields    | Meaning                                                                        |
+|----------------|-----------|--------------------------------------------------------------------------------|
+| `session`      | `id`      | First line: the session's id.                                                  |
+| `model_text`   | `text`    | Text the model wrote.                                                          |
+| `command`      | `command` | A command the model runs.                                                      |
+| `command_done` | `exit_code` | The command's exit code, as `[exit N]` in text mode.                         |
+| `warning`     | `message` | Something that did not end the run, such as a session write that failed. A run that ends in `error` repeats its reason as a `warning` before the result. |
+
+### Listing sessions
+
+`lakeija sessions list [--dir <PATH>]` prints each session's metadata as one JSON object per
+line, newest first. With `--dir` it lists only that project's sessions. A session whose metadata
+cannot be read is skipped, with a warning on stderr. With no sessions directory yet it prints
+nothing and exits 0.
+
+## Sessions
+
+Every run is kept as a session in `$XDG_STATE_HOME/lakeija/sessions/<id>/`, or in
+`~/.local/state/lakeija/sessions/<id>/` when `XDG_STATE_HOME` is unset or empty. The id is a
+UUIDv7, so ids sort by creation time. A session directory holds:
+
+- `brief.md`: the brief, as given.
+- `messages.jsonl`: the conversation, one message per line, starting with the system prompt.
+  Each run or resume replaces it at the start, then appends to it as the run goes.
+- `meta.json`: the format, the id, the project directory, the creation and update times, the
+  status (`running` or `ended`), the last outcome and reason, the number of invocations, and the
+  turns and token usage summed over them.
+- `lock`: an empty file that the process holding the session has locked. The lock goes with the
+  process, so a killed run does not leave its session locked, and it can be resumed.
+
+On Unix the directories are private (mode 0700) and so are the files (0600). lakeija writes
+no API key and no config value into a session.
+
+**A transcript may hold secrets.** It contains what the model read and wrote. If the model reads
+`.env`, the secret is in `messages.jsonl`. Keep the state directory private, and delete the
+sessions you do not need.
+
+**Nothing deletes sessions.** lakeija never removes a session directory. Delete them yourself,
+or use `lakeija sessions list` to see what is there.
+
+**What a resume keeps.** The model gets a note that the shell is new. Only the files under
+`/work`, which is the project, carry over. The working directory, variables, functions and
+aliases are gone, and so is anything written outside `/work`, such as `/tmp`.
 
 ## Checks
 
