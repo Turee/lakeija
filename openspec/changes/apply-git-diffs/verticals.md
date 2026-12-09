@@ -80,11 +80,11 @@ the resulting file or the exact failure and an untouched tree.
 
 **Acceptance:**
 
-- [ ] 2.1 A context line too many and a context line missing apply as in their scenarios, in a git diff and in an envelope
-- [ ] 2.2 Two places fitting with one line off fail with exit 1 and change nothing; a removed line that does not match is never fuzzed
-- [ ] 2.3 The closest-place scenario prints the window with line numbers and marks line 2; a hunk of 60 lines gives an error of at most about 40 lines that still marks the first difference
-- [ ] 2.4 The sloppy table passes. Its rows: wrong numbers; wrong counts; bare `@@`; no `diff --git`; no `a/` `b/`; trailing spaces stripped; an empty line as context; an invented context line; a missing context line; hunks out of order; prose and a fence around; a trailing `-- `; a stray unprefixed line (exit 2, naming the line)
-- [ ] 2.5 A hunk applied with one context line off adds `fuzzy <path> hunk <n> of <m>: ...` to stdout, naming what was tolerated and its line; exact and whitespace-forgiven hunks add no such line
+- [x] 2.1 A context line too many and a context line missing apply as in their scenarios, in a git diff and in an envelope
+- [x] 2.2 Two places fitting with one line off fail with exit 1 and change nothing; a removed line that does not match is never fuzzed
+- [x] 2.3 The closest-place scenario prints the window with line numbers and marks line 2; a hunk of 60 lines gives an error of at most about 40 lines that still marks the first difference
+- [x] 2.4 The sloppy table passes. Its rows: wrong numbers; wrong counts; bare `@@`; no `diff --git`; no `a/` `b/`; trailing spaces stripped; an empty line as context; an invented context line; a missing context line; hunks out of order; prose and a fence around; a trailing `-- `; a stray unprefixed line (exit 2, naming the line)
+- [x] 2.5 A hunk applied with one context line off adds `fuzzy <path> hunk <n> of <m>: ...` to stdout, naming what was tolerated and its line; exact and whitespace-forgiven hunks add no such line
 
 ## 3. git apply <a id="v3-git-apply"></a>
 
