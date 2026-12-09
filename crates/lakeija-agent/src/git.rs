@@ -122,6 +122,12 @@ impl HostCommand for GitCommand {
         args: &[String],
         stdin: Option<&str>,
     ) -> HostCommandOutput {
+        // `git apply` is lakeija's own patch engine: no jail, no host git.
+        if args.first().map(String::as_str) == Some("apply") {
+            return crate::apply_patch::git_apply(ctx, &args[1..], stdin)
+                .await
+                .into();
+        }
         self.execute(ctx.cwd(), args, stdin).await.into()
     }
 }
