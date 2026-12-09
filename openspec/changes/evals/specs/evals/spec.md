@@ -96,13 +96,29 @@ with `lakeija-config`. The task's `budgets` SHALL override the budgets of the co
 The `baseline` arm SHALL run each attempt through the same `lakeija_agent::run`, with the same
 model client, budgets and host commands as the lakeija arm. It SHALL supply a shell factory whose
 shell is a real `bash` in a bubblewrap jail, started per attempt. The prompt's shell description
-SHALL say it is a real bash in a sandbox with no network. When the jail cannot be set up, every
-baseline attempt SHALL be a harness error naming bwrap's message, and the lakeija arm SHALL go on.
+SHALL say it is a real bash in a sandbox with no network.
 
-#### Scenario: The jail cannot be set up
+#### Scenario: Same commands in both arms
 
-- **WHEN** `bwrap` fails to set up the jail and both arms run one task
-- **THEN** the baseline attempt is a harness error naming bwrap's message, and the lakeija attempt runs as usual
+- **WHEN** a scripted model runs `apply-patch` with an Add File patch and then `finish done added`, once per arm
+- **THEN** both attempts pass and the file exists in both copies
+
+### Requirement: The baseline never runs unjailed
+
+When the baseline arm is selected, explicitly or by default, `lakeija-evals run` SHALL first set
+up a test jail. If that fails, it SHALL refuse with a plain message naming bwrap's error and exit
+2, before any attempt of either arm. A jail that fails later, in one attempt, SHALL make that
+attempt a harness error. The baseline SHALL never run a command outside the jail.
+
+#### Scenario: No jail on this host
+
+- **WHEN** `bwrap` cannot set up a jail and `lakeija-evals run --arm baseline` runs
+- **THEN** it exits 2 with a message naming bwrap's error, and no task is set up
+
+#### Scenario: The lakeija arm alone needs no jail
+
+- **WHEN** `bwrap` cannot set up a jail and `lakeija-evals run --arm lakeija` runs
+- **THEN** the attempts run as usual
 
 ### Requirement: What the baseline may do
 
@@ -288,10 +304,10 @@ fields of the two measurement requirements, appended as each attempt ends. It SH
 `transcripts/<task>.<arm>.<n>.jsonl`, in lakeija's message format, and `summary.json` and
 `summary.md` at the end. No endpoint, API key or header SHALL be written to any of these files.
 
-#### Scenario: The key stays out
+#### Scenario: The key and the endpoint stay out
 
-- **WHEN** a run's model has the API key `sk-test-123`
-- **THEN** no file in the output directory contains `sk-test-123`
+- **WHEN** a run's model has the API key `sk-test-123` and the base URL `http://fake-endpoint.invalid/v1`
+- **THEN** no file in the output directory contains `sk-test-123` or `fake-endpoint.invalid`
 
 ### Requirement: The summary
 
@@ -310,6 +326,17 @@ The summary SHALL hold:
 
 - **WHEN** a run of one model has two lakeija attempts, one passed, and two baseline attempts, both passed
 - **THEN** the totals show a 50% pass rate for lakeija and 100% for baseline
+
+### Requirement: The summary says what it was made with
+
+The summary, in both files, SHALL open with the arms, model names and repeats per task, and the
+host's tools: `bash --version` first line, whether `python3` and `perl` are on the jail's `PATH`,
+and `bwrap --version`. It SHALL never contain a base URL or key.
+
+#### Scenario: What it was made with
+
+- **WHEN** a run with model `small`, both arms and `--repeat 2` ends
+- **THEN** the summary names model `small`, arms `lakeija` and `baseline`, 2 repeats and the host's bash version
 
 ### Requirement: lakeija-evals report
 

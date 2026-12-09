@@ -1,7 +1,14 @@
 ## Approval
 
-- **Plan approval:** Pending
-- **Reviewed commit:** -
+- **Plan approval:** Approved by the project orchestrator of lakeija in the operator's place,
+  2026-12-09: "evals: plan APPROVED at ed215f7 by the project orchestrator (2026-12-09), all AFK
+  verticals, tiers and models as you set them; the first real run stays a human step. D2
+  confirmed: baseline = real bash in the bwrap jail with lakeija's own commands bridged, so the
+  arms differ only in the shell." Three notes were folded in without a second review: git in the
+  baseline (D3), the baseline never runs unjailed (D2, spec), and what the summary says it was
+  made with, never a URL or key (D8, spec). Open Question 2 decided; Open Question 1 goes to the
+  operator and blocks only vertical 7.
+- **Reviewed commit:** ed215f7, plus the notes
 
 <!-- Never infer approval from this file existing. After a change to behaviour, scope,
      acceptance, blockers or a tier, append a new approval below the old one. In this project the
@@ -122,7 +129,11 @@ The jail is built with these bwrap arguments:
 
 The baseline does not guard nested `.git` directories or the creation of new ones; the copy is
 thrown away anyway. Where `bwrap` is missing or cannot set up the jail, the factory returns
-`Other(<bwrap's first line>)`, and each baseline attempt is an error (D7).
+`Other(<bwrap's first line>)`. Before any attempt, `run` sets up one test jail when the
+baseline arm is selected; if that fails it refuses with bwrap's message and exits 2, so the
+baseline never runs unjailed and never silently drops out (project orchestrator's note). A jail
+that fails later makes only that attempt a harness error (D7). As with `git`, the baseline tests
+are never skipped: CI provides bwrap, and a host without it fails them loudly.
 
 ### D3. The command bridge: named executables and an RPC directory
 
@@ -139,6 +150,12 @@ A tokio task in the harness reads the request FIFO. It calls the host command's 
 `HostContext` (`cwd` = the script's `$PWD`, `files` = a `ShellFiles` over the copy with `.git`
 and `lakeija.json` read-only) and writes `stdout`, `stderr` and `code` files. Then it writes to
 the reply FIFO. The script cats the two outputs to its own streams and exits with the code.
+
+`git` goes over the bridge too. The project orchestrator allowed the jail's own git instead, with
+the same hardened environment and `.git` read-only. The bridge is simpler: `GitCommand` already
+builds that jail, env and read-only binding, and it is the very command the lakeija arm runs, so
+nothing is duplicated and the two arms' git cannot drift apart. The jail's own git would need
+git's environment rebuilt in a second place.
 
 Jail paths equal lakeija's virtual paths (`/work/...`, `/task/...`), so `cwd` and file paths
 need no translation. `finish` ends the script: the harness marks the command as ended, kills the
@@ -245,6 +262,12 @@ checks run anywhere with bash, coreutils and git:
    failure %, recovery %, and not-found per attempt.
 3. The top ten failures per (model, arm), with a count.
 
+Both files open with what the summary was made with: the arms, model names, repeats per task,
+and the host's tools (`bash --version` first line, whether `python3` and `perl` are on the jail's
+`PATH`, `bwrap --version`). Records and summaries carry the model's name only, never the base URL
+or key. A test runs with a fake key and a fake URL and searches the whole output directory for
+them.
+
 `report` merges any number of `results.jsonl` files. When the same (model, arm, task, attempt)
 appears twice, both are kept, as more attempts.
 
@@ -300,9 +323,8 @@ Existing seams first:
 1. **Endpoints and models (operator).** Which endpoint(s) and which small and large model should
    the first runs use, and how many repeats? Nothing about this goes into the repository. The
    answer is needed only for the human step (vertical 6).
-2. **Commit results? (operator or orchestrator)** Should the first run's `summary.md` be
-   committed, for example under `crates/lakeija-evals/results/<date>-<model>.md`, with model
-   names but no endpoints? Or kept out of the repository? The recommendation is to commit the
-   summary only, not transcripts.
-3. **Baseline tool set (orchestrator).** This plan bridges lakeija's commands into the baseline
-   (D2). If you prefer a truly plain baseline, say so and the bridge gets an allowlist.
+2. ~~Commit results?~~ Decided by the project orchestrator: commit `summary.md` only (model
+   names, no endpoints, no transcripts) under `crates/lakeija-evals/results/`, and only after
+   the operator has seen the first one.
+3. ~~Baseline tool set?~~ Decided by the project orchestrator: D2 as planned, with lakeija's
+   commands bridged.

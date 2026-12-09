@@ -75,7 +75,7 @@ OpenAI client from the config with the `--model` override. `evals-out/` is added
 - [ ] 2.1 Every scenario of A task is a directory, Loading the task set, Each attempt runs on a fresh copy, Reproducible setup, The lakeija arm, and Pass or fail has a passing test
 - [ ] 2.2 "One task, one arm" and "No model configured" pass; an unknown `--task` exits 2 naming it; a harness error makes the exit code 1
 - [ ] 2.3 With `--jobs 3` and `--repeat 3` on two test tasks, `results.jsonl` holds six lines, each parsable, with distinct (task, attempt) pairs
-- [ ] 2.4 "The key stays out" passes over the whole output directory
+- [ ] 2.4 "The key and the endpoint stay out" passes over the whole output directory, with a fake key and a fake base URL
 - [ ] 2.5 A setup that exits 1 gives a `harness_error` record naming its stderr, no model request, and exit code 1; other attempts still run
 
 ## 3. Measurements, summary and report <a id="v3-measurements-summary-and-report"></a>
@@ -85,22 +85,23 @@ OpenAI client from the config with the `--model` override. `evals-out/` is added
 - **Verified with:** unit tests over hand-written transcripts and `results.jsonl` files; `RecordingPatch` tests over a temp `ShellFiles`; `run_suite` tests with scripted models
 - **Blocked by:** 2
 - **Issue:** TBD
-- **Specs:** evals: What an attempt measures; Patch failures and recoveries; The results directory (`summary.json`, `summary.md`); The summary; lakeija-evals report
+- **Specs:** evals: What an attempt measures; Patch failures and recoveries; The results directory (`summary.json`, `summary.md`); The summary; The summary says what it was made with; lakeija-evals report
 - **Human step:** None
 
 The command counts, failures and not-found come from the transcript (design D5). `RecordingPatch`
 wraps `ApplyPatch` under both names through `ShellOptions.host_commands`, and records calls,
 failures with their first stderr line, named files and recoveries. The summary computes the D8
-tables, plus the host facts of the Risks (`bash --version`, `python3` and `perl` present), and
+tables, opened by what it was made with (arms, models, repeats, host tools; design D8), and
 writes `summary.json` and `summary.md` at the end of `run`, also printing them. `lakeija-evals
 report <dir>... [--out <dir>]` rebuilds the summary from results files.
 
 **Acceptance:**
 
-- [ ] 3.1 Every scenario of What an attempt measures, Patch failures and recoveries, The summary, and lakeija-evals report has a passing test
+- [ ] 3.1 Every scenario of What an attempt measures, Patch failures and recoveries, The summary, The summary says what it was made with, and lakeija-evals report has a passing test
 - [ ] 3.2 A patch whose `Update File` path is relative, run from `/work/src`, and a later good patch on the same file named from `/work`, count as one recovery
 - [ ] 3.3 `report` over a `results.jsonl` with a torn last line summarises the complete lines and says one line was skipped
-- [ ] 3.4 `summary.md` of a two-task, one-model run is pinned by a snapshot test
+- [ ] 3.4 `summary.md` of a two-task, one-model run is pinned by a snapshot test, including its "made with" header (arms, model, repeats, host tools)
+- [ ] 3.5 A `run_suite` with a fake key and a fake base URL leaves neither in `summary.json` or `summary.md`
 
 ## 4. Baseline arm: jailed bash and the bridge <a id="v4-baseline-arm-jailed-bash-and-the-bridge"></a>
 
@@ -109,13 +110,14 @@ report <dir>... [--out <dir>]` rebuilds the summary from results files.
 - **Verified with:** adapter tests through the `Shell` port over temp dirs, never skipped (bwrap in `nix develop` and CI); bridge tests with fake host commands; `run_suite` tests in both arms with scripted models
 - **Blocked by:** 1, 3
 - **Issue:** TBD
-- **Specs:** evals: The baseline arm; What the baseline may do; What the baseline may not do; Baseline state persists; A lost baseline shell restarts; The command bridge; finish through the bridge; lakeija-evals run options (`--arm baseline`)
+- **Specs:** evals: The baseline arm; The baseline never runs unjailed; What the baseline may do; What the baseline may not do; Baseline state persists; A lost baseline shell restarts; The command bridge; finish through the bridge; lakeija-evals run options (`--arm baseline`)
 - **Human step:** None
 
 A `ShellFactory` in `lakeija-evals` builds the jail of design D2, the persistent bash of D4 and
 the bridge of D3. It gives the baseline's description to the prompt. A setup failure becomes
 `ShellSetupError::Other` with bwrap's message, which surfaces as a `harness_error` attempt.
-`--arm baseline` is enabled and both arms become the default.
+`--arm baseline` is enabled and both arms become the default. When the baseline is selected,
+`run` first sets up a test jail and refuses with exit 2 if it cannot, so it never runs unjailed.
 
 **Acceptance:**
 
@@ -123,7 +125,7 @@ the bridge of D3. It gives the baseline's description to the prompt. A setup fai
 - [ ] 4.2 After a timeout restart and after an `exit 3`, no process of the old jail is left (checked by pid)
 - [ ] 4.3 A model command that writes 1 MB to stdout comes back cut to the output budget, like the lakeija arm's
 - [ ] 4.4 `git log --oneline` through the bridge in the baseline prints the setup's commits
-- [ ] 4.5 With a `bwrap` that fails, baseline attempts are `harness_error` naming bwrap's message, lakeija attempts still pass, and the exit code is 1
+- [ ] 4.5 Every scenario of The baseline never runs unjailed has a passing test, with a `bwrap` that fails; a jail that fails in one attempt makes that attempt a `harness_error`
 - [ ] 4.6 A two-arm `run_suite` over the test tasks with scripted models passes in both arms, and their records differ only in arm, timings and the shell description seen in the transcript
 - [ ] 4.7 The CI workflow is green on the pushed branch with the baseline tests run, not skipped
 
@@ -182,10 +184,10 @@ It contains no endpoint, host name or key.
 - **Blocked by:** 6
 - **Issue:** TBD
 - **Specs:** None
-- **Human step:** The operator provides the endpoint and models (Open Question 1), then runs or lets the orchestrator run `lakeija-evals run` for a small and a large model, and decides whether the summary is committed (Open Question 2). This vertical is not part of the change's acceptance if the endpoint is not available before the PR. It then moves to a follow-up issue.
+- **Human step:** The operator provides the endpoint and models (Open Question 1), then runs or lets the orchestrator run `lakeija-evals run` for a small and a large model, and sees the first summary. Only after the operator has seen it is `summary.md` committed: model names, no endpoints, no transcripts (Open Question 2, decided by the project orchestrator). This vertical is not part of the change's acceptance if the endpoint is not available before the PR. It then moves to a follow-up issue.
 
 **Acceptance:**
 
 - [ ] 7.1 One run per model has finished, and `lakeija-evals report` over both gives a two-model table
-- [ ] 7.2 The summary is committed or kept out, as the operator decided, with no endpoint or key in the repository
+- [ ] 7.2 After the operator has seen it, the first `summary.md` is committed under `crates/lakeija-evals/results/`, with model names and no endpoint, key or transcript
 - [ ] 7.3 Findings worth acting on (bashkit gaps, patch failures) are filed as issues or noted in the PR
