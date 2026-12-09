@@ -390,16 +390,29 @@ async fn a_hunk_that_does_not_match() {
     );
 }
 
+/// The one message of input without a patch: a minimal git diff and a
+/// pointer at `--help`.
+fn assert_no_patch(result: &CommandResult) {
+    assert_eq!(result.exit_code, 1, "{result:?}");
+    assert!(result.stderr.starts_with("apply-patch: "), "{result:?}");
+    for word in [
+        "--- a/<path>",
+        "+++ b/<path>",
+        "\n@@ -",
+        "\n-",
+        "\n+",
+        "apply-patch --help",
+    ] {
+        assert!(result.stderr.contains(word), "{word}: {result:?}");
+    }
+}
+
 #[tokio::test]
 async fn not_a_patch() {
     let fx = fixture();
     let mut shell = shell(&fx.project).await;
-    let result = shell
-        .run("apply-patch <<'EOF'\n--- a/x\n+++ b/x\nEOF")
-        .await;
-    assert_eq!(result.exit_code, 2, "{result:?}");
-    assert!(result.stderr.contains("*** Begin Patch"), "{result:?}");
-    assert!(result.stderr.contains("`patch`"), "{result:?}");
+    let result = apply(&mut shell, "hello world\n").await;
+    assert_no_patch(&result);
 }
 
 #[tokio::test]
@@ -440,8 +453,90 @@ async fn no_patch_at_all() {
     let fx = fixture();
     let mut shell = shell(&fx.project).await;
     let result = shell.run("apply-patch").await;
+    assert_no_patch(&result);
+}
+
+// Requirement: Input without a patch
+
+#[tokio::test]
+async fn empty_input_prose_and_bare_headers_are_no_patch() {
+    let fx = fixture();
+    put(&fx.project, "x.txt", "keep\n");
+    let mut shell = shell(&fx.project).await;
+    for result in [
+        shell.run("printf '' | apply-patch").await,
+        apply(&mut shell, "here is my fix\n").await,
+        apply(&mut shell, "--- a/x.txt\n+++ b/x.txt\n").await,
+    ] {
+        assert_no_patch(&result);
+    }
+    assert_eq!(get(&fx.project, "x.txt"), "keep\n");
+    let listing = shell.run("ls -A").await;
+    assert_eq!(listing.stdout, "x.txt\n", "{listing:?}");
+}
+
+// Requirement: A patch from a file
+
+const DIFF: &str = "--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n one\n-two\n+2\n";
+
+#[tokio::test]
+async fn a_patch_from_a_file() {
+    let fx = fixture();
+    put(&fx.project, "a.txt", "one\ntwo\n");
+    put(&fx.project, "fix.diff", DIFF);
+    let mut shell = shell(&fx.project).await;
+    let result = shell.run("apply-patch fix.diff").await;
+    assert_eq!(result.exit_code, 0, "{result:?}");
+    assert!(result.stdout.contains("M a.txt"), "{result:?}");
+    assert_eq!(get(&fx.project, "a.txt"), "one\n2\n");
+}
+
+#[tokio::test]
+async fn a_patch_file_relative_to_the_working_directory() {
+    let fx = fixture();
+    put(&fx.project, "src/a.txt", "one\ntwo\n");
+    put(&fx.project, "src/fix.diff", DIFF);
+    let mut shell = shell(&fx.project).await;
+    let result = shell.run("cd src && apply_patch fix.diff").await;
+    assert_eq!(result.exit_code, 0, "{result:?}");
+    assert_eq!(get(&fx.project, "src/a.txt"), "one\n2\n");
+}
+
+#[tokio::test]
+async fn a_missing_patch_file() {
+    let fx = fixture();
+    let mut shell = shell(&fx.project).await;
+    let result = shell.run("apply-patch nope.diff").await;
     assert_eq!(result.exit_code, 2, "{result:?}");
-    assert!(result.stderr.contains("*** Begin Patch"), "{result:?}");
+    assert!(result.stderr.contains("nope.diff"), "{result:?}");
+    for word in ["stdin", "as a file", "the one argument"] {
+        assert!(result.stderr.contains(word), "{word}: {result:?}");
+    }
+}
+
+// Requirement: Checking a patch
+
+#[tokio::test]
+async fn check_only() {
+    let fx = fixture();
+    put(&fx.project, "a.txt", "one\ntwo\n");
+    let mut shell = shell(&fx.project).await;
+    let result = shell
+        .run(&format!(
+            "apply-patch --check <<'EOF'\n{DIFF}--- /dev/null\n+++ b/n.txt\n@@ -0,0 +1 @@\n+n\nEOF\n"
+        ))
+        .await;
+    assert_eq!(result.exit_code, 0, "{result:?}");
+    assert!(result.stdout.contains("M a.txt"), "{result:?}");
+    assert!(result.stdout.contains("A n.txt"), "{result:?}");
+    assert_eq!(get(&fx.project, "a.txt"), "one\ntwo\n");
+    assert!(!fx.project.join("n.txt").exists());
+
+    let result = shell
+        .run("apply-patch --check <<'EOF'\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-nope\n+x\nEOF\n")
+        .await;
+    assert_eq!(result.exit_code, 1, "{result:?}");
+    assert!(result.stderr.contains("hunk 1 of 1"), "{result:?}");
 }
 
 // Requirement: Paths confined to /work and kept out of .git
@@ -503,4 +598,46 @@ async fn relative_to_the_working_directory() {
         .await;
     assert_eq!(result.exit_code, 0, "{result:?}");
     assert_eq!(get(&fx.project, "src/x.txt"), "x\n");
+}
+
+// The same rules for git diffs
+
+#[tokio::test]
+async fn a_git_diff_reaching_into_git_or_outside_work() {
+    let fx = fixture();
+    fs::create_dir_all(fx.project.join(".git").join("hooks")).unwrap();
+    let mut shell = shell(&fx.project).await;
+    for (path, why) in [
+        (".git/hooks/pre-commit", ".git cannot be written"),
+        ("../outside.txt", "only files under /work can be changed"),
+    ] {
+        let result = apply(
+            &mut shell,
+            &format!("--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+x\n"),
+        )
+        .await;
+        assert_eq!(result.exit_code, 1, "{result:?}");
+        assert!(result.stderr.contains(path), "{result:?}");
+        assert!(result.stderr.contains(why), "{result:?}");
+    }
+    assert!(!fx.project.join(".git/hooks/pre-commit").exists());
+    assert!(!fx.project.parent().unwrap().join("outside.txt").exists());
+}
+
+#[tokio::test]
+async fn a_git_diff_written_late_is_rolled_back() {
+    let fx = fixture();
+    fs::create_dir_all(fx.project.join(".git")).unwrap();
+    put(&fx.project, "a.txt", "before\n");
+    std::os::unix::fs::symlink(".git", fx.project.join("gl")).unwrap();
+    let mut shell = shell(&fx.project).await;
+    let result = apply(
+        &mut shell,
+        "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-before\n+after\n\
+         --- /dev/null\n+++ b/gl/hooks-x\n@@ -0,0 +1 @@\n+x\n",
+    )
+    .await;
+    assert_eq!(result.exit_code, 1, "{result:?}");
+    assert_eq!(get(&fx.project, "a.txt"), "before\n");
+    assert!(!fx.project.join(".git").join("hooks-x").exists());
 }
