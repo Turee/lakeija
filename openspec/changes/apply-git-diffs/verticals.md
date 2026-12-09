@@ -159,8 +159,8 @@ keep their meaning.
 
 **Acceptance:**
 
-- [ ] 5.1 The "Formats and names are told apart" scenario passes in the lakeija arm
-- [ ] 5.2 The "git apply in the baseline arm" scenario passes through the bridge
-- [ ] 5.3 A failed git diff on `a.txt` followed by a good envelope on `a.txt` counts as recovered (files from the engine for both)
-- [ ] 5.4 The "Patch numbers per format" summary scenario passes, and the existing summary and results tests still pass
-- [ ] 5.5 The "Fuzzy hunks are counted" scenario passes, for `apply-patch` (stdout) and `git apply` (stderr `warning: fuzzy`), and the summary shows fuzzy hunks per format
+- [x] 5.1 The "Formats and names are told apart" scenario passes in the lakeija arm
+- [x] 5.2 The "git apply in the baseline arm" scenario passes through the bridge
+- [x] 5.3 A failed git diff on `a.txt` followed by a good envelope on `a.txt` counts as recovered (files from the engine for both)
+- [x] 5.4 The "Patch numbers per format" summary scenario passes, and the existing summary and results tests still pass
+- [x] 5.5 The "Fuzzy hunks are counted" scenario passes, for `apply-patch` (stdout) and `git apply` (stderr `warning: fuzzy`), and the summary shows fuzzy hunks per format
