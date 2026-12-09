@@ -134,6 +134,20 @@ async fn out_of_wall_time_during_a_sleep_in_the_shell() {
     assert!(!dir.path().join("late").exists());
 }
 
+const BUSY: &str = "while true; do while true; do :; done; done";
+
+#[tokio::test]
+async fn out_of_wall_time_during_a_busy_loop_in_the_shell() {
+    let (dir, settings) = project();
+    // The second call of the same reply must not run either.
+    let mut reply = bash(&format!("{BUSY}; touch late"));
+    reply.tool_calls.extend(bash("touch later").tool_calls);
+    let model = ScriptedModel::new([reply]);
+    assert_out_of_wall_time(&model, settings).await;
+    assert!(!dir.path().join("late").exists());
+    assert!(!dir.path().join("later").exists());
+}
+
 /// Holds its thread, so the deadline cannot interrupt it.
 struct Block;
 

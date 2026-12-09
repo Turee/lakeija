@@ -13,10 +13,19 @@
 //! through the builder's `mount_*` methods: the builder puts its text files in
 //! an in-memory overlay above the real mounts, which would keep every write to
 //! `/work` in memory.
+//!
+//! bashkit's execution timeout is a tokio timer, which cannot fire while a
+//! script never yields. A [`Watchdog`] thread covers that: at the deadline it
+//! sets bashkit's cancellation token, which ends the script at its next
+//! command.
 
 use std::io::{Error as IoError, ErrorKind};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use bashkit::{
@@ -45,6 +54,8 @@ const TIMEOUT_EXIT_CODE: i32 = 124;
 /// A [`Shell`] over bashkit, a virtual bash running in-process.
 pub struct BashkitShell {
     bash: Bash,
+    timeout: Duration,
+    deadline: Option<Instant>,
     output_budget: usize,
 }
 
@@ -88,8 +99,62 @@ impl BashkitShell {
 
         Ok(Self {
             bash,
+            timeout: settings.timeout,
+            deadline: settings.deadline,
             output_budget: settings.output_budget,
         })
+    }
+}
+
+/// The result of a command that bashkit ended with `error`.
+fn failure(error: &bashkit::Error) -> CommandResult {
+    let exit_code = match error {
+        bashkit::Error::ResourceLimit(LimitExceeded::Timeout(_)) => TIMEOUT_EXIT_CODE,
+        _ => 1,
+    };
+    CommandResult::error(format!("bash: {error}\n"), exit_code)
+}
+
+/// The result of a command the shell's deadline stopped or kept from running.
+fn out_of_time() -> CommandResult {
+    CommandResult::error(
+        "bash: the shell's time is up\n".to_owned(),
+        TIMEOUT_EXIT_CODE,
+    )
+}
+
+/// A thread that sets `cancel` at its deadline, unless dropped before that. A
+/// thread and not a tokio task: a script that never yields would starve the
+/// task on a current-thread runtime.
+struct Watchdog {
+    disarm: Option<mpsc::Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Watchdog {
+    fn start(cancel: Arc<AtomicBool>, deadline: Instant) -> Self {
+        let (disarm, disarmed) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if disarmed.recv_timeout(left) == Err(RecvTimeoutError::Timeout) {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        });
+        Self {
+            disarm: Some(disarm),
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for Watchdog {
+    /// Waits for the thread, so it cannot cancel a later command.
+    fn drop(&mut self) {
+        drop(self.disarm.take());
+        if let Some(thread) = self.thread.take() {
+            // The thread cannot panic.
+            let _ = thread.join();
+        }
     }
 }
 
@@ -103,19 +168,35 @@ fn mount_error(path: &str, error: impl std::fmt::Display) -> ShellSetupError {
 #[async_trait]
 impl Shell for BashkitShell {
     async fn run(&mut self, command: &str) -> CommandResult {
+        if self.deadline.is_some_and(|d| Instant::now() >= d) {
+            return out_of_time();
+        }
+        let command_deadline = Instant::now().checked_add(self.timeout);
+        let cancel = self.bash.cancellation_token();
+        cancel.store(false, Ordering::Relaxed);
+        let _watchdog = [command_deadline, self.deadline]
+            .into_iter()
+            .flatten()
+            .min()
+            .map(|deadline| Watchdog::start(cancel, deadline));
         let result = match self.bash.exec(command).await {
             Ok(result) => CommandResult {
                 stdout: result.stdout.text_lossy().into_owned(),
                 stderr: result.stderr.text_lossy().into_owned(),
                 exit_code: result.exit_code,
             },
-            Err(error) => {
-                let exit_code = match error {
-                    bashkit::Error::ResourceLimit(LimitExceeded::Timeout(_)) => TIMEOUT_EXIT_CODE,
-                    _ => 1,
-                };
-                CommandResult::error(format!("bash: {error}\n"), exit_code)
+            // Only the watchdog cancels: for the command's timeout, or else
+            // for the shell's deadline.
+            Err(bashkit::Error::Cancelled) => {
+                if command_deadline.is_some_and(|d| Instant::now() >= d) {
+                    failure(&bashkit::Error::ResourceLimit(LimitExceeded::Timeout(
+                        self.timeout,
+                    )))
+                } else {
+                    out_of_time()
+                }
             }
+            Err(error) => failure(&error),
         };
         cut_to_budget(result, self.output_budget)
     }
