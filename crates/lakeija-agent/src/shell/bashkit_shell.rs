@@ -5,7 +5,8 @@
 //!   It is a bashkit `RealFs`, which keeps `..` and symlinks inside the
 //!   project; [`GitGuardFs`] on top refuses every change to `/work/.git`,
 //!   for a `.git` directory and a `.git` file alike.
-//! - `/task/brief.md` is the brief, in a read-only in-memory file system.
+//! - `/task` is [`TaskFs`], read-only: `brief.md` is the brief, and the
+//!   computed files of the settings are made anew on every read.
 //! - Everything else is bashkit's in-memory default.
 //!
 //! The mounts are added to the built interpreter's outermost mount table, not
@@ -26,13 +27,13 @@ use bashkit::{
 };
 
 use super::{
-    CommandResult, HostCommand, HostCommandOutput, Shell, ShellSettings, ShellSetupError,
+    CommandResult, HostCommand, HostCommandOutput, Shell, ShellSettings, ShellSetupError, TaskFile,
     cut_to_budget,
 };
 
 const WORK: &str = "/work";
 const TASK: &str = "/task";
-const BRIEF_FILE: &str = "/brief.md";
+const BRIEF_FILE: &str = "brief.md";
 
 /// Per-command limits on commands and loop iterations.
 const MAX_COMMANDS: usize = 1_000_000;
@@ -63,16 +64,10 @@ impl BashkitShell {
             root,
         });
 
-        let brief = InMemoryFs::new();
-        brief
-            .write_file(Path::new(BRIEF_FILE), settings.brief.as_bytes())
-            .await
-            .map_err(|e| mount_error(TASK, e))?;
-        brief
-            .chmod(Path::new(BRIEF_FILE), 0o444)
-            .await
-            .map_err(|e| mount_error(TASK, e))?;
-        let task: Arc<dyn FileSystem> = Arc::new(ReadOnlyFs::new(Arc::new(brief)));
+        let brief = settings.brief.clone();
+        let mut files = vec![TaskFile::new(BRIEF_FILE, move || brief.clone())];
+        files.extend(settings.task_files);
+        let task: Arc<dyn FileSystem> = Arc::new(TaskFs { files });
 
         let limits = ExecutionLimits::new()
             .max_commands(MAX_COMMANDS)
@@ -149,6 +144,129 @@ impl Builtin for HostBridge {
             },
             ..Default::default()
         })
+    }
+}
+
+/// The `/task` directory. Every operation works on a fresh read-only snapshot
+/// of the files, so each read sees the content of that moment and every change
+/// is refused.
+struct TaskFs {
+    files: Vec<TaskFile>,
+}
+
+impl TaskFs {
+    async fn snapshot(&self) -> bashkit::Result<ReadOnlyFs> {
+        let snapshot = InMemoryFs::new();
+        // The directories a new in-memory file system starts with.
+        for entry in snapshot.read_dir(Path::new("/")).await? {
+            let path = Path::new("/").join(entry.name);
+            snapshot.remove(&path, true).await?;
+        }
+        for file in &self.files {
+            let path = Path::new("/").join(&file.name);
+            snapshot
+                .write_file(&path, (file.content)().as_bytes())
+                .await?;
+            snapshot.chmod(&path, 0o444).await?;
+        }
+        Ok(ReadOnlyFs::new(Arc::new(snapshot)))
+    }
+}
+
+#[async_trait]
+impl FileSystem for TaskFs {
+    async fn read_file(&self, path: &Path) -> bashkit::Result<Vec<u8>> {
+        self.snapshot().await?.read_file(path).await
+    }
+
+    async fn read_file_bounded(
+        &self,
+        path: &Path,
+        charge: ReadCharge<'_>,
+    ) -> bashkit::Result<Vec<u8>> {
+        self.snapshot().await?.read_file_bounded(path, charge).await
+    }
+
+    async fn write_file(&self, path: &Path, content: &[u8]) -> bashkit::Result<()> {
+        self.snapshot().await?.write_file(path, content).await
+    }
+
+    async fn append_file(&self, path: &Path, content: &[u8]) -> bashkit::Result<()> {
+        self.snapshot().await?.append_file(path, content).await
+    }
+
+    async fn mkdir(&self, path: &Path, recursive: bool) -> bashkit::Result<()> {
+        self.snapshot().await?.mkdir(path, recursive).await
+    }
+
+    async fn remove(&self, path: &Path, recursive: bool) -> bashkit::Result<()> {
+        self.snapshot().await?.remove(path, recursive).await
+    }
+
+    async fn stat(&self, path: &Path) -> bashkit::Result<Metadata> {
+        self.snapshot().await?.stat(path).await
+    }
+
+    async fn lstat(&self, path: &Path) -> bashkit::Result<Metadata> {
+        self.snapshot().await?.lstat(path).await
+    }
+
+    async fn read_dir(&self, path: &Path) -> bashkit::Result<Vec<DirEntry>> {
+        self.snapshot().await?.read_dir(path).await
+    }
+
+    async fn read_dir_limited(
+        &self,
+        path: &Path,
+        max_entries: usize,
+    ) -> bashkit::Result<Vec<DirEntry>> {
+        self.snapshot()
+            .await?
+            .read_dir_limited(path, max_entries)
+            .await
+    }
+
+    async fn read_dir_bounded(
+        &self,
+        path: &Path,
+        charge: ReadCharge<'_>,
+    ) -> bashkit::Result<Vec<DirEntry>> {
+        self.snapshot().await?.read_dir_bounded(path, charge).await
+    }
+
+    async fn exists(&self, path: &Path) -> bashkit::Result<bool> {
+        self.snapshot().await?.exists(path).await
+    }
+
+    async fn rename(&self, from: &Path, to: &Path) -> bashkit::Result<()> {
+        self.snapshot().await?.rename(from, to).await
+    }
+
+    async fn copy(&self, from: &Path, to: &Path) -> bashkit::Result<()> {
+        self.snapshot().await?.copy(from, to).await
+    }
+
+    async fn symlink(&self, target: &Path, link: &Path) -> bashkit::Result<()> {
+        self.snapshot().await?.symlink(target, link).await
+    }
+
+    async fn read_link(&self, path: &Path) -> bashkit::Result<PathBuf> {
+        self.snapshot().await?.read_link(path).await
+    }
+
+    async fn chmod(&self, path: &Path, mode: u32) -> bashkit::Result<()> {
+        self.snapshot().await?.chmod(path, mode).await
+    }
+
+    async fn set_modified_time(&self, path: &Path, time: SystemTime) -> bashkit::Result<()> {
+        self.snapshot().await?.set_modified_time(path, time).await
+    }
+}
+
+#[async_trait]
+impl FileSystemExt for TaskFs {
+    fn backend_kind(&self) -> &'static str {
+        "readonly"
     }
 }
 

@@ -153,6 +153,8 @@ async fn run(brief: &str, project_dir: PathBuf) -> RunResult {
     };
     let mut settings = RunSettings::new(project_dir);
     settings.max_turns = config.budgets.max_turns;
+    settings.max_tokens = config.budgets.max_tokens;
+    settings.max_wall_time = config.budgets.max_wall_time;
     settings.shell.timeout = config.budgets.command_timeout;
     settings.shell.output_budget = config.budgets.output_budget_bytes;
     lakeija_agent::run(brief, &model, settings, show).await
