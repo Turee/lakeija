@@ -37,8 +37,8 @@ use bashkit::{
 };
 
 use super::{
-    CommandResult, HostCommand, HostCommandOutput, HostContext, Shell, ShellSettings,
-    ShellSetupError, TaskFile, cut_to_budget,
+    CommandResult, FileError, FileErrorKind, FileKind, HostCommand, HostCommandOutput, HostContext,
+    Shell, ShellFiles, ShellSettings, ShellSetupError, TaskFile, cut_to_budget,
 };
 
 const WORK: &str = "/work";
@@ -229,9 +229,12 @@ impl Builtin for HostBridge {
     async fn execute(&self, ctx: BuiltinContext<'_>) -> bashkit::Result<ExecResult> {
         let stdin = ctx.stdin.map(|data| data.text_lossy());
         let cwd = ctx.cwd.to_string_lossy();
+        let files = BridgeFiles {
+            fs: Arc::clone(&ctx.fs),
+        };
         let HostCommandOutput { result, end_script } = self
             .command
-            .run_in(HostContext::new(&cwd), ctx.args, stdin.as_deref())
+            .run_in(HostContext::new(&cwd, &files), ctx.args, stdin.as_deref())
             .await;
         Ok(ExecResult {
             stdout: result.stdout.into(),
@@ -243,6 +246,66 @@ impl Builtin for HostBridge {
                 ControlFlow::None
             },
             ..Default::default()
+        })
+    }
+}
+
+/// [`ShellFiles`] over the builtin's view of the virtual file system, so a host
+/// command's writes pass the mounts and [`GitGuardFs`].
+struct BridgeFiles {
+    fs: Arc<dyn FileSystem>,
+}
+
+fn file_error(error: bashkit::Error) -> FileError {
+    let kind = match &error {
+        bashkit::Error::Io(io) => match io.kind() {
+            ErrorKind::NotFound => FileErrorKind::NotFound,
+            ErrorKind::PermissionDenied => FileErrorKind::ReadOnly,
+            _ if io.to_string().contains("read-only") => FileErrorKind::ReadOnly,
+            _ => FileErrorKind::Other,
+        },
+        _ => FileErrorKind::Other,
+    };
+    let message = match &error {
+        bashkit::Error::Io(io) => io.to_string(),
+        other => other.to_string(),
+    };
+    FileError::new(kind, message)
+}
+
+#[async_trait]
+impl ShellFiles for BridgeFiles {
+    async fn read(&self, path: &str) -> Result<Vec<u8>, FileError> {
+        self.fs.read_file(Path::new(path)).await.map_err(file_error)
+    }
+
+    async fn write(&self, path: &str, bytes: &[u8]) -> Result<(), FileError> {
+        self.fs
+            .write_file(Path::new(path), bytes)
+            .await
+            .map_err(file_error)
+    }
+
+    async fn remove(&self, path: &str) -> Result<(), FileError> {
+        self.fs
+            .remove(Path::new(path), false)
+            .await
+            .map_err(file_error)
+    }
+
+    async fn create_dir_all(&self, path: &str) -> Result<(), FileError> {
+        self.fs
+            .mkdir(Path::new(path), true)
+            .await
+            .map_err(file_error)
+    }
+
+    async fn kind(&self, path: &str) -> Option<FileKind> {
+        let meta = self.fs.stat(Path::new(path)).await.ok()?;
+        Some(if meta.file_type.is_dir() {
+            FileKind::Dir
+        } else {
+            FileKind::File
         })
     }
 }
