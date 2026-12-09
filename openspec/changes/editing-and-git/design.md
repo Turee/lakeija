@@ -223,6 +223,10 @@ case. The check runs on the given path and on the host path with its parent's sy
 exactly as today. This also refuses creating a `.git` anywhere, so a model cannot plant a gitdir
 pointer for the jailed git to follow. Reads are unchanged.
 
+The check is shaped as one function over the normalised path, `is_protected(path)`, run on
+both forms of the path. The config change adds a second rule there: `lakeija.json` at the
+project root, read-only. Whichever change merges second adds its rule next to the other.
+
 ### 5. Registration and prompt
 
 `agent::run` registers these in order: `apply-patch`, `apply_patch`, `git`, the host's own
