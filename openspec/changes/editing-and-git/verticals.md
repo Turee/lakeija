@@ -110,10 +110,10 @@ The README documents the command with an example, next to bashkit's `patch`.
 
 **Acceptance:**
 
-- [ ] 4.1 The first request's system prompt names `apply-patch` with an example
-- [ ] 4.2 A scripted run that adds a file with `apply-patch` and then calls `finish done` ends `done` with the file on disk
-- [ ] 4.3 A host command named `apply-patch` given by the embedding host replaces the run's own; `finish` still wins over a host command of that name
-- [ ] 4.4 The README documents `apply-patch` with an example
+- [x] 4.1 The first request's system prompt names `apply-patch` with an example
+- [x] 4.2 A scripted run that adds a file with `apply-patch` and then calls `finish done` ends `done` with the file on disk
+- [x] 4.3 A host command named `apply-patch` given by the embedding host replaces the run's own; `finish` still wins over a host command of that name
+- [x] 4.4 The README documents `apply-patch` with an example
 
 ## 5. git in a jail <a id="v5-git-in-a-jail"></a>
 
