@@ -1,18 +1,26 @@
 ## Overview
 
-The order runs from the port up. Vertical 1 is the guard at any depth (#18). Vertical 2 lets host
-commands see the working directory and the shell's files. Once those land, `apply-patch` and
-`git` are independent and can be built in parallel: each is a module, a host command and its
-tests, registered only in its tests' shells. The last vertical wires both into the run and
-updates the prompt and the README. Each vertical leaves fmt, clippy and test green.
+The order runs from the port up, in two tracks that can ship apart.
+
+- Vertical 1 is the guard at any depth (#18).
+- Vertical 2 lets host commands see the working directory and the shell's files.
+- Track apply-patch: vertical 3 builds the command, and vertical 4 puts it in the run, the
+  prompt and the README.
+- Track git: vertical 5 builds the jailed command, and vertical 6 puts it in the run, the
+  prompt and the README.
+
+Verticals 1 to 4 can go out without the git track, if the operator's answer on git confinement
+takes time. The git track then follows on the same branch, or in a change of its own. Vertical
+3 and vertical 5 can be built in parallel. Each vertical leaves fmt, clippy and test green.
 
 | # | Vertical | Issue | Type | Tier | Verified with | Blocked by | Delivers |
 |---|----------|-------|------|------|---------------|------------|----------|
 | 1 | .git guard at any depth | TBD | AFK | easy | shell integration tests | - | nested `.git` read-only, through symlinks too; no new `.git` anywhere (#18) |
 | 2 | Host context in the shell port | TBD | AFK | medium | shell integration tests | 1 | `HostCommand::run_in` with `cwd` and `ShellFiles`, the bridge passes them, writes guarded |
 | 3 | apply-patch | TBD | AFK | medium | unit tests of parser and planner, shell integration tests | 2 | `apply-patch` / `apply_patch`: format, matching, all-or-nothing, path rules, errors |
-| 4 | git in a jail | TBD | AFK | hard | shell integration tests on temp repositories, CI run | 2 | `git` in bubblewrap: reads work, writes change nothing, escapes stay jailed, unavailable said plainly; dev shell and CI |
-| 5 | Wire into the run, prompt and README | TBD | AFK | easy | agent loop tests, review of the README | 3, 4 | the run registers both, the system prompt names them, README documents them |
+| 4 | apply-patch in the run, prompt and README | TBD | AFK | easy | agent loop tests, review of the README | 3 | the run registers `apply-patch` / `apply_patch`, the prompt teaches it, README documents it |
+| 5 | git in a jail | TBD | AFK | hard | shell integration tests on temp repositories, CI run | 2 | `git` in bubblewrap: reads work, writes change nothing, escapes stay jailed, unavailable said plainly; dev shell and CI |
+| 6 | git in the run, prompt and README | TBD | AFK | easy | agent loop tests, review of the README | 4, 5 | the run registers `git`, the prompt names it, README documents the jail and its requirements |
 
 ## 1. .git guard at any depth <a id="v1-git-guard-at-any-depth"></a>
 
@@ -83,7 +91,28 @@ missing patch print the format.
 - [ ] 3.6 A unified diff exits 2 and points at `patch`; bashkit's `patch -p1` still applies a unified diff
 - [ ] 3.7 Paths resolve against the working directory (`cd src` and then Add `x.txt` creates `src/x.txt`), and `apply_patch "$P"` works with the patch as an argument
 
-## 4. git in a jail <a id="v4-git-in-a-jail"></a>
+## 4. apply-patch in the run, prompt and README <a id="v4-apply-patch-in-the-run-prompt-and-readme"></a>
+
+- **Type:** AFK
+- **Tier:** easy - registration in one place, prompt text and docs, along existing patterns.
+- **Verified with:** tests in `crates/lakeija-agent/tests/agent_loop.rs`; review of the README against the shipped command
+- **Blocked by:** 3
+- **Issue:** TBD
+- **Specs:** agent-loop: The system prompt and the brief (its `apply-patch` part), The run's own commands (its `apply-patch` part)
+- **Human step:** None
+
+`agent::run` registers `apply-patch` and `apply_patch` before the host's commands, and
+`finish` stays last. The system prompt gets the `apply-patch` paragraph with its short example.
+The README documents the command with an example, next to bashkit's `patch`.
+
+**Acceptance:**
+
+- [ ] 4.1 The first request's system prompt names `apply-patch` with an example
+- [ ] 4.2 A scripted run that adds a file with `apply-patch` and then calls `finish done` ends `done` with the file on disk
+- [ ] 4.3 A host command named `apply-patch` given by the embedding host replaces the run's own; `finish` still wins over a host command of that name
+- [ ] 4.4 The README documents `apply-patch` with an example
+
+## 5. git in a jail <a id="v5-git-in-a-jail"></a>
 
 - **Type:** AFK
 - **Tier:** hard - process isolation: the jail's binds across distributions, worktree gitdirs, the clean environment, kill on timeout, and a fail-closed probe.
@@ -100,36 +129,37 @@ lifts the AppArmor userns restriction before the tests.
 
 **Acceptance:**
 
-- [ ] 4.1 On a temp repository, `git log`, `git diff`, `git show`, `git blame` and `git status` each exit 0 with the expected content, also from a subdirectory
-- [ ] 4.2 `git commit`, `git checkout -b` and `git config user.name x` each exit non-zero, and every file of `.git` and the working tree is byte-for-byte unchanged
-- [ ] 4.3 A repository whose config defines a `!` alias and a filter driver, and `git -c 'alias.y=!...'`, cannot write a marker in the project or a host temp dir, cannot print a file outside the project, and leave the repository unchanged
-- [ ] 4.4 `ls-remote` over https fails without network, also with `-c protocol.allow=always`; `GIT_DIR` and `GIT_EXTERNAL_DIFF` exported in the shell do not reach git
-- [ ] 4.5 A worktree project (`.git` is a file) lists its commits; a non-repository gives git's `not a git repository` with exit 128; a working directory outside `/work` exits 128 with the design's message
-- [ ] 4.6 With a missing `bwrap`, `git log` exits 126 with `git: not available on this host:` and the reason, and no git process runs
-- [ ] 4.7 A git command over the shell's timeout is killed, and the shell answers the next command
-- [ ] 4.8 `nix develop` provides `bwrap`, and the CI workflow is green on the pushed branch with the git tests run, not skipped
+- [ ] 5.1 On a temp repository, `git log`, `git diff`, `git show`, `git blame` and `git status` each exit 0 with the expected content, also from a subdirectory
+- [ ] 5.2 `git commit`, `git checkout -b` and `git config user.name x` each exit non-zero, and every file of `.git` and the working tree is byte-for-byte unchanged
+- [ ] 5.3 A repository whose config defines a `!` alias and a filter driver, and `git -c 'alias.y=!...'`, cannot write a marker in the project or a host temp dir, cannot print a file outside the project, and leave the repository unchanged
+- [ ] 5.4 `ls-remote` over https fails without network, also with `-c protocol.allow=always`; `GIT_DIR` and `GIT_EXTERNAL_DIFF` exported in the shell do not reach git
+- [ ] 5.5 A worktree project (`.git` is a file) lists its commits; a non-repository gives git's `not a git repository` with exit 128; a working directory outside `/work` exits 128 with the design's message
+- [ ] 5.6 With a missing `bwrap`, `git log` exits 126 with `git: not available on this host:` and the reason, and no git process runs
+- [ ] 5.7 A git command over the shell's timeout is killed, and the shell answers the next command
+- [ ] 5.8 `nix develop` provides `bwrap`, and the CI workflow is green on the pushed branch with the git tests run, not skipped
 
-## 5. Wire into the run, prompt and README <a id="v5-wire-into-the-run-prompt-and-readme"></a>
+## 6. git in the run, prompt and README <a id="v6-git-in-the-run-prompt-and-readme"></a>
 
 - **Type:** AFK
-- **Tier:** easy - registration in one place, prompt text and docs, along existing patterns.
-- **Verified with:** tests in `crates/lakeija-agent/tests/agent_loop.rs`; review of the README against the shipped commands
-- **Blocked by:** 3, 4
+- **Tier:** easy - registration and text, along the pattern vertical 4 sets.
+- **Verified with:** tests in `crates/lakeija-agent/tests/agent_loop.rs`; review of the README against the shipped command
+- **Blocked by:** 4 (same prompt and registration code), 5
 - **Issue:** TBD
-- **Specs:** agent-loop: The system prompt and the brief, The run's own commands
+- **Specs:** agent-loop: The system prompt and the brief (its `git` part), The run's own commands (its `git` part)
 - **Human step:** None
 
-`agent::run` registers `apply-patch`, `apply_patch` and `git` before the host's commands, with
-`finish` last. The system prompt changes as the design says. The README covers:
+`agent::run` registers `git` with the run's other commands, built from `project_dir`. The
+system prompt changes as the design says: "no host processes, except `git`", and `git` for
+reading history with git writes not allowed. The README covers:
 
-- both commands and a patch example;
-- what the git jail allows and what it does not;
+- the command;
+- what the jail allows and what it does not;
 - its requirements (Linux, bwrap, unprivileged user namespaces, the Ubuntu sysctl);
-- the updated "Virtual files" and "Ideas" text.
+- the "Virtual files", "Ideas" and "Why" text, which no longer says git is only planned or that
+  there are no host processes at all.
 
 **Acceptance:**
 
-- [ ] 5.1 The first request's system prompt names `apply-patch` (with an example), `git` for reading history, and that git writes are not allowed
-- [ ] 5.2 A scripted run that adds a file with `apply-patch` and then calls `finish done` ends `done` with the file on disk
-- [ ] 5.3 A host command named `git` given by the embedding host replaces the run's own; `finish` still wins over a host command of that name
-- [ ] 5.4 The README documents both commands, the jail's guarantees and limits, and its requirements, and no longer says git is only planned
+- [ ] 6.1 The first request's system prompt names `git` for reading history and says git writes are not allowed
+- [ ] 6.2 A host command named `git` given by the embedding host replaces the run's own
+- [ ] 6.3 The README documents `git`, the jail's guarantees and limits and its requirements, and no longer says git is only planned
