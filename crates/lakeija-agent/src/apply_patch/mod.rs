@@ -23,7 +23,28 @@ use crate::shell::{
 const HELP: &str = "\
 apply-patch: edit files with a patch. Give the patch on stdin (a heredoc), as a file, or as the one argument.
 
-A git diff, as `git diff` prints it, is applied. So is this envelope:
+A git diff, as `git diff` prints it. Line numbers may be approximate. Example:
+
+diff --git a/src/a.rs b/src/a.rs
+--- a/src/a.rs
++++ b/src/a.rs
+@@ -1,3 +1,3 @@
+ a line of context
+-the line to remove
++the line to add
+ more context
+diff --git a/new.txt b/new.txt
+--- /dev/null
++++ b/new.txt
+@@ -0,0 +1 @@
++a new file
+diff --git a/old.txt b/old.txt
+--- a/old.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-the deleted file's lines
+
+The second format is this envelope:
 
 *** Begin Patch
 *** Add File: path/new.txt

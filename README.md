@@ -40,9 +40,31 @@ transcript.
 - **`git` for history.** `git log`, `diff`, `show`, `blame` and `status` run the host's real git
   in a read-only jail. See [git](#git).
 - **Editing with `apply-patch`.** The model edits files with `apply-patch` (also `apply_patch`),
-  next to bashkit's own `patch` for unified diffs. It takes a patch in the `*** Begin Patch`
-  envelope on stdin or as one argument, finds hunks by their context lines, and applies the
-  whole patch or nothing. Paths must be under `/work`, and `.git` stays read-only.
+  next to bashkit's own `patch`, which is unchanged. It takes a git diff, as `git diff` prints
+  it, on stdin or as one argument. The `*** Begin Patch` envelope is the second format it
+  reads. Hunks are found by their context lines, so line numbers may be approximate, and the
+  whole patch is applied or nothing. New and deleted files use `/dev/null`. Paths must be under
+  `/work`, and `.git` stays read-only. `git apply` in the shell goes through the same code.
+
+  ```sh
+  apply-patch <<'EOF'
+  diff --git a/src/main.rs b/src/main.rs
+  --- a/src/main.rs
+  +++ b/src/main.rs
+  @@ -1,3 +1,3 @@
+   context line
+  -old line
+  +new line
+   context line
+  diff --git a/notes.txt b/notes.txt
+  --- /dev/null
+  +++ b/notes.txt
+  @@ -0,0 +1 @@
+  +a new file
+  EOF
+  ```
+
+  The envelope form:
 
   ```sh
   apply-patch <<'EOF'
@@ -88,6 +110,9 @@ unjailed fallback. On other systems than Linux it is always 126.
   needs.
 - Objects reached through `objects/info/alternates` that lie outside the project are not
   bound, so such a repository reads as incomplete.
+
+`git apply` is the one write: it runs through `apply-patch`, with its checks and `/work` limits.
+Every other git write is refused.
 
 An embedding host can replace `git` by registering a host command of that name.
 
