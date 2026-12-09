@@ -75,7 +75,13 @@ fn the_examples_validate_and_load() {
         "XDG_CONFIG_HOME".to_string(),
         root.path().display().to_string(),
     )]);
-    let config = load(&env, &Dirs::from_env(&env), root.path()).unwrap();
+    let config = load(
+        &env,
+        &Dirs::from_env(&env),
+        root.path(),
+        &lakeija_agent::shadowed,
+    )
+    .unwrap();
     assert_eq!(config.model.model, "example-model");
     assert_eq!(config.budgets.max_turns, 300);
     assert!(config.commands.contains_key("tests"));

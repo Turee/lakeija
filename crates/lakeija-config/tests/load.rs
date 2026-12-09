@@ -66,7 +66,12 @@ impl Setup {
         let mut env = self.env.clone();
         env.entry("HOME".into())
             .or_insert_with(|| self.path("home").display().to_string());
-        load(&env, &Dirs::from_env(&env), &self.path("project"))
+        load(
+            &env,
+            &Dirs::from_env(&env),
+            &self.path("project"),
+            &lakeija_agent::shadowed,
+        )
     }
 
     fn ok(&self) -> Config {
@@ -366,4 +371,60 @@ fn bad_commands() {
 fn the_home_config_has_no_commands() {
     let error = Setup::new().home(r#"{"commands": {}}"#).error();
     assert_names(&error, &["config.json", "commands", "unknown"]);
+}
+
+/// A project registering one command `name`.
+fn registering(name: &str) -> Setup {
+    Setup::new().project(&format!(
+        r#"{{"commands": {{"{name}": {{"argv": ["x"]}}}}}}"#
+    ))
+}
+
+#[test]
+fn a_shadowing_name() {
+    for (name, what) in [
+        ("cd", "a bash builtin"),
+        ("make", "a command the shell provides"),
+        ("grep", "a command the shell provides"),
+        ("if", "a bash reserved word"),
+        ("finish", "a lakeija command"),
+        ("apply-patch", "a lakeija command"),
+    ] {
+        let error = registering(name).error();
+        assert_names(
+            &error,
+            &["lakeija.json", &format!("commands.{name}: "), what],
+        );
+    }
+}
+
+#[test]
+fn a_utility_the_shell_lacks_shadows_nothing() {
+    assert!(registering("cc").ok().commands.contains_key("cc"));
+}
+
+/// A project with a command timeout budget of 60 s and a command `t`.
+fn timing_out_after(seconds: u64) -> Setup {
+    Setup::new().project(&format!(
+        r#"{{"budgets": {{"command_timeout_secs": 60}},
+            "commands": {{"t": {{"argv": ["x"], "timeout_secs": {seconds}}}}}}}"#
+    ))
+}
+
+#[test]
+fn a_command_timeout_above_the_budget() {
+    let error = timing_out_after(61).error();
+    let key = "commands.t.timeout_secs";
+    let budget = "budgets.command_timeout_secs";
+    assert_names(&error, &["lakeija.json", key, budget, "60 s"]);
+}
+
+#[test]
+fn a_command_timeout_within_the_resolved_budget() {
+    let config = timing_out_after(60).ok();
+    assert_eq!(config.commands["t"].timeout, Some(Duration::from_secs(60)));
+    // The budget is the resolved one, so the environment can raise it.
+    timing_out_after(61)
+        .env(&[("LAKEIJA_COMMAND_TIMEOUT_SECS", "90")])
+        .ok();
 }

@@ -506,3 +506,61 @@ async fn wall_time_from_the_project_file() {
         "the wall-time budget of 1 s ran out"
     );
 }
+
+#[tokio::test]
+async fn a_registered_command_end_to_end() {
+    let server = endpoint(vec![bash("greet"), bash("finish done greeted")]).await;
+    let project = tempfile::tempdir().unwrap();
+    std::fs::write(
+        project.path().join("lakeija.json"),
+        r#"{"commands": {"greet": {"argv": ["echo", "hello from the host"],
+                                   "description": "Say hello"}}}"#,
+    )
+    .unwrap();
+
+    let output = output(
+        lakeija_run(&server)
+            .current_dir(project.path())
+            .arg("greet"),
+        "",
+    );
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let requests = server.received_requests().await.unwrap();
+    let second: Value = serde_json::from_slice(&requests[1].body).unwrap();
+    let messages = second["messages"].as_array().unwrap();
+    let content = |role: &str| {
+        let message = messages.iter().find(|message| message["role"] == role);
+        message.unwrap()["content"].as_str().unwrap()
+    };
+    assert!(content("system").contains("- greet [args...]: Say hello"));
+    assert!(content("tool").contains("hello from the host"), "{second}");
+}
+
+#[tokio::test]
+async fn a_shadowing_command_name_ends_before_any_request() {
+    let server = endpoint(vec![]).await;
+    let project = tempfile::tempdir().unwrap();
+    std::fs::write(
+        project.path().join("lakeija.json"),
+        r#"{"commands": {"ls": {"argv": ["ls"]}}}"#,
+    )
+    .unwrap();
+
+    let output = output(
+        lakeija_run(&server).current_dir(project.path()).arg("task"),
+        "",
+    );
+
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert_eq!(result(&output)["outcome"], "error");
+    let stderr = text(&output.stderr);
+    for part in [
+        "lakeija.json",
+        "commands.ls",
+        "a command the shell provides",
+    ] {
+        assert!(stderr.contains(part), "{stderr}");
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
