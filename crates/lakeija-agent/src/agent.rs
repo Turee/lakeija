@@ -79,7 +79,7 @@ diff --git a/new.txt b/new.txt
 +a new file
 EOF
 - `git` is the real git, for reading history (log, diff, show, blame, status). `.git` is \
-read-only and git writes are not allowed.
+read-only and git writes are not allowed, except `git apply`.
 - End the run with `finish <done|ask|failed> <reason>`: `done` when the task is complete, `ask` \
 when you need an answer from whoever gave you the task (the reason is your question), `failed` \
 when you cannot do it. Nothing else ends the run.{}",
