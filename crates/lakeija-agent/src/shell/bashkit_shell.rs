@@ -4,7 +4,8 @@
 //! - `/work` is the project directory, read-write, and the starting directory.
 //!   It is a bashkit `RealFs`, which keeps `..` and symlinks inside the
 //!   project; [`GitGuardFs`] on top refuses every change to `/work/.git`,
-//!   for a `.git` directory and a `.git` file alike.
+//!   for a `.git` directory and a `.git` file alike, and to the project
+//!   config `/work/lakeija.json`.
 //! - `/task` is [`TaskFs`], read-only: `brief.md` is the brief, and the
 //!   computed files of the settings are made anew on every read.
 //! - Everything else is bashkit's in-memory default.
@@ -36,13 +37,16 @@ use bashkit::{
 };
 
 use super::{
-    CommandResult, HostCommand, HostCommandOutput, Shell, ShellSettings, ShellSetupError, TaskFile,
-    cut_to_budget,
+    CommandResult, HostCommand, HostCommandOutput, HostContext, Shell, ShellSettings,
+    ShellSetupError, TaskFile, cut_to_budget,
 };
 
 const WORK: &str = "/work";
 const TASK: &str = "/task";
 const BRIEF_FILE: &str = "brief.md";
+/// The project config at the project root, read-only like `.git`: a run must
+/// not register a host command for a later run.
+const PROJECT_CONFIG: &str = "lakeija.json";
 
 /// Per-command limits on commands and loop iterations.
 const MAX_COMMANDS: usize = 1_000_000;
@@ -80,15 +84,7 @@ impl BashkitShell {
         files.extend(settings.task_files);
         let task: Arc<dyn FileSystem> = Arc::new(TaskFs { files });
 
-        let limits = ExecutionLimits::new()
-            .max_commands(MAX_COMMANDS)
-            .max_loop_iterations(MAX_LOOP_ITERATIONS)
-            .max_total_loop_iterations(MAX_LOOP_ITERATIONS)
-            .timeout(settings.timeout);
-        let mut builder = Bash::builder()
-            .cwd(WORK)
-            .limits(limits)
-            .session_limits(SessionLimits::unlimited());
+        let mut builder = builder(settings.timeout);
         for command in settings.host_commands {
             let name = command.name().to_owned();
             builder = builder.builtin(name, Box::new(HostBridge { command }));
@@ -104,6 +100,26 @@ impl BashkitShell {
             output_budget: settings.output_budget,
         })
     }
+}
+
+/// The builder of a run's interpreter, before the host commands are added.
+fn builder(timeout: Duration) -> bashkit::BashBuilder {
+    let limits = ExecutionLimits::new()
+        .max_commands(MAX_COMMANDS)
+        .max_loop_iterations(MAX_LOOP_ITERATIONS)
+        .max_total_loop_iterations(MAX_LOOP_ITERATIONS)
+        .timeout(timeout);
+    Bash::builder()
+        .cwd(WORK)
+        .limits(limits)
+        .session_limits(SessionLimits::unlimited())
+}
+
+/// Every name the shell itself dispatches as a command (its builtins and the
+/// interpreter's own), without host commands: the names a registered command
+/// must not take.
+pub(crate) fn provided_command_names() -> Vec<String> {
+    builder(super::DEFAULT_TIMEOUT).build().builtin_names()
 }
 
 /// The result of a command that bashkit ended with `error`.
@@ -212,8 +228,11 @@ struct HostBridge {
 impl Builtin for HostBridge {
     async fn execute(&self, ctx: BuiltinContext<'_>) -> bashkit::Result<ExecResult> {
         let stdin = ctx.stdin.map(|data| data.text_lossy());
-        let HostCommandOutput { result, end_script } =
-            self.command.run(ctx.args, stdin.as_deref()).await;
+        let cwd = ctx.cwd.to_string_lossy();
+        let HostCommandOutput { result, end_script } = self
+            .command
+            .run_in(HostContext::new(&cwd), ctx.args, stdin.as_deref())
+            .await;
         Ok(ExecResult {
             stdout: result.stdout.into(),
             stderr: result.stderr.into(),
@@ -353,7 +372,8 @@ impl FileSystemExt for TaskFs {
 
 /// Wraps the project's file system and refuses every change to `.git` at its
 /// root, whether `.git` is a directory or a file (a git worktree's pointer),
-/// or does not exist yet. Reads pass through.
+/// or does not exist yet, and to `lakeija.json` at its root. Reads pass
+/// through.
 ///
 /// Paths arrive relative to the `/work` mount, normalised. The check is made
 /// twice: on the path as given, and on the host path with its parent
@@ -367,7 +387,7 @@ struct GitGuardFs {
 
 impl GitGuardFs {
     fn check(&self, path: &Path) -> bashkit::Result<()> {
-        if starts_with_git(path) || self.resolves_into_git(path) {
+        if is_protected(path) || self.resolves_into_git(path) {
             return Err(
                 IoError::new(ErrorKind::PermissionDenied, "filesystem is read-only").into(),
             );
@@ -376,7 +396,7 @@ impl GitGuardFs {
     }
 
     /// Whether `path`, with the symlinks of its parent resolved on the host,
-    /// lands in the project's `.git`. The last component is not resolved: an
+    /// lands in the project's `.git` or on its config. The last component is not resolved: an
     /// operation on a link acts on the link, and `RealFs` refuses to write
     /// through one.
     fn resolves_into_git(&self, path: &Path) -> bool {
@@ -385,8 +405,27 @@ impl GitGuardFs {
             return false;
         };
         let resolved = canonicalize_existing(parent).join(name);
-        resolved.strip_prefix(&self.root).is_ok_and(starts_with_git)
+        resolved.strip_prefix(&self.root).is_ok_and(is_protected)
     }
+}
+
+/// Whether `path`, relative to the project root, is `.git` or inside it, or
+/// is the project config.
+fn is_protected(path: &Path) -> bool {
+    starts_with_git(path) || is_project_config(path)
+}
+
+/// Whether `path` is `lakeija.json` at the project root, ignoring case for
+/// case-insensitive host file systems.
+fn is_project_config(path: &Path) -> bool {
+    let mut names = path.components().filter_map(|c| match c {
+        Component::Normal(name) => Some(name),
+        _ => None,
+    });
+    names
+        .next()
+        .is_some_and(|name| name.eq_ignore_ascii_case(PROJECT_CONFIG))
+        && names.next().is_none()
 }
 
 /// Whether the first normal component of `path` is `.git`, ignoring case for
