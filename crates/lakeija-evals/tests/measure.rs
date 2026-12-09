@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use common::{Scripts, bash, env_with_model, fixtures, solve};
 use lakeija_evals::cli::run_cli;
-use lakeija_evals::summary::{HostTools, Summary};
+use lakeija_evals::summary::{HostEntry, HostTools, RunInfo, Summary};
 use lakeija_evals::{Arm, ModelSource, Plan, Record, load_tasks, run_suite};
 use serde_json::Value;
 
@@ -109,7 +109,7 @@ async fn the_run_writes_its_summary_without_the_key_or_the_endpoint() {
     assert_eq!(parsed.made_with.models, vec!["small".to_owned()]);
     assert_eq!(parsed.made_with.repeats["a-task"], 2);
     assert!(
-        md.contains("Models: small") && md.contains("- bash: "),
+        md.contains("Models: small") && md.contains("Host tools (this run): "),
         "{md}"
     );
     for file in [&json, &md] {
@@ -185,6 +185,50 @@ async fn two_models_land_in_one_table() {
 }
 
 #[tokio::test]
+async fn report_lists_each_directorys_host_tools() {
+    let fake = results_dir(&[one("small", Arm::Lakeija, true).await], "");
+    RunInfo {
+        host: HostTools {
+            bash: "GNU bash, version 0.0.1-fake".into(),
+            python3: false,
+            perl: true,
+            bwrap: "bubblewrap 9.9".into(),
+        },
+        arms: vec![Arm::Lakeija],
+        model: "small".into(),
+        repeat: 1,
+    }
+    .write(fake.path())
+    .unwrap();
+    let old = results_dir(&[one("large", Arm::Lakeija, true).await], "");
+    let (code, stdout, err) = report(&[
+        "report",
+        fake.path().to_str().unwrap(),
+        old.path().to_str().unwrap(),
+    ])
+    .await;
+    assert_eq!(code, 0, "{err}");
+    assert!(stdout.contains("GNU bash, version 0.0.1-fake"), "{stdout}");
+    assert!(stdout.contains("bubblewrap 9.9"), "{stdout}");
+    assert!(
+        stdout.contains(&format!("Host tools ({}): unknown", old.path().display())),
+        "{stdout}"
+    );
+}
+
+#[tokio::test]
+async fn a_run_records_what_it_was_made_with() {
+    let out = tempfile::tempdir().unwrap();
+    let scripts = Scripts::new("small", |task, _, _| solve(task));
+    run(plan(&["a-task"], 2), &scripts, out.path()).await;
+    let info = RunInfo::read(out.path()).unwrap();
+    assert_eq!((info.model.as_str(), info.repeat), ("small", 2));
+    assert_eq!(info.arms, vec![Arm::Lakeija]);
+    let text = std::fs::read_to_string(out.path().join("run.json")).unwrap();
+    assert!(!text.contains("sk-test-123") && !text.contains("fake-endpoint"));
+}
+
+#[tokio::test]
 async fn a_torn_last_line_is_skipped_and_said() {
     let dir = results_dir(
         &[
@@ -230,12 +274,15 @@ fn summary_md_is_pinned() {
         handmade("write-it", 1, true, (0, 0, 0), 0),
         handmade("write-it", 2, true, (0, 0, 0), 1),
     ];
-    let host = HostTools {
-        bash: "GNU bash, version 5.2.37(1)-release".into(),
-        python3: true,
-        perl: false,
-        bwrap: "bubblewrap 0.11.0".into(),
-    };
+    let host = vec![HostEntry {
+        source: "this run".into(),
+        tools: Some(HostTools {
+            bash: "GNU bash, version 5.2.37(1)-release".into(),
+            python3: true,
+            perl: false,
+            bwrap: "bubblewrap 0.11.0".into(),
+        }),
+    }];
     let md = Summary::build(&records, host).to_markdown();
     let expected = include_str!("snapshots/summary.md");
     assert_eq!(md, expected, "--- got ---\n{md}");
