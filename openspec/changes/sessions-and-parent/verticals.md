@@ -73,11 +73,11 @@ works in this order:
 
 **Acceptance:**
 
-- [ ] 2.1 Every scenario of the `agent-loop` deltas and of the `sessions` requirements listed above has a passing test
-- [ ] 2.2 A session that ended by wall time during a command resumes, and the cut call gets the "not run" result
-- [ ] 2.3 The same `run_in` then `resume` test passes on `MemorySessions` and on `FileSessions`
-- [ ] 2.4 Without a session, the serialised `RunResult` has no `session` key; the existing loop, budget and CLI tests pass unchanged
-- [ ] 2.5 The checks pass
+- [x] 2.1 Every scenario of the `agent-loop` deltas and of the `sessions` requirements listed above has a passing test
+- [x] 2.2 A session that ended by wall time during a command resumes, and the cut call gets the "not run" result
+- [x] 2.3 The same `run_in` then `resume` test passes on `MemorySessions` and on `FileSessions`
+- [x] 2.4 Without a session, the serialised `RunResult` has no `session` key; the existing loop, budget and CLI tests pass unchanged
+- [x] 2.5 The checks pass
 
 ## 3. Sessions in the CLI <a id="v3-sessions-in-the-cli"></a>
 
