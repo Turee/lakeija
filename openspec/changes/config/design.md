@@ -129,7 +129,7 @@ Lists 1-3 are plain constants in `lakeija-agent` (not in the adapter); list 4 co
 adapter, so a bashkit upgrade that adds commands extends the check by itself. List 1 stays a
 single constant that is easy to change: `git` is reserved for now, but how git is provided is
 with the operator (a built-in jailed git, or a git the user registers in `lakeija.json`), and the
-second outcome would lift that reservation. A standard utility the shell lacks (`cc`, `man`)
+second outcome would lift that reservation. A standard utility the shell lacks (`cc`; bashkit 0.23.0 does provide `man`)
 shadows nothing and may be registered: a project's real `cc` gives the model what its training
 expects. *Alternative (dropped in review):* also reject the POSIX.1-2017 utility list - it
 replaces nothing the shell has, so it is not shadowing.

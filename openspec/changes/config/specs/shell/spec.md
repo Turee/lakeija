@@ -14,7 +14,7 @@ one. bashkit's virtual `git` SHALL NOT be enabled.
 #### Scenario: No other way to the host
 
 - **WHEN** a run has no registered commands and the shell runs `bash -c 'cargo --version'` and `exec /bin/ls`
-- **THEN** neither starts a host process and both exit non-zero
+- **THEN** neither starts a host process (`bash -c` runs the virtual bash, where `cargo` is not found; `exec /bin/ls` runs the shell's own `ls`)
 
 ## ADDED Requirements
 
