@@ -216,7 +216,8 @@ pointer for the jailed git to follow. Reads are unchanged.
 ### 5. Registration and prompt
 
 `agent::run` registers these in order: `apply-patch`, `apply_patch`, `git`, the host's own
-commands, then `finish` last. The host's commands therefore replace the run's commands of the
+commands, then `finish` last. apply-patch (vertical 4) and git (vertical 6) are wired in
+separate verticals, so the git track can ship apart. The host's commands therefore replace the run's commands of the
 same name, and `finish` still wins over everything. The `git` command is built from
 `project_dir`. Changes to the system prompt:
 
@@ -279,9 +280,20 @@ the confinement.
 
 ## Open Questions
 
-Put to the project orchestrator on 2026-12-09, answer pending:
+1. **Git confinement: with the operator.** The bubblewrap jail (C) is recommended, but it adds a
+   sandbox of lakeija's own and a Linux-only command. The operator had decided earlier that
+   lakeija ships no sandbox and that git needs no allowlist. The project orchestrator put the
+   question to the operator on 2026-12-09, with (C) as its recommendation, and this plan is
+   drafted on (C). If the answer takes time, verticals 1 to 4 can ship without the git track. If
+   git is dropped or moved to a change of its own, these move with it:
+   - the `git` spec;
+   - the shell delta `No network and no host processes`;
+   - the `git` parts of the two agent-loop requirements;
+   - verticals 5 and 6.
 
-1. The jail option C as the confinement.
-2. The acceptance reworded as "whatever git runs stays in the jail" (the `git` spec's
-   escape requirement).
-3. `apply_patch` as a second name.
+Settled by the project orchestrator, 2026-12-09:
+
+- apply-patch takes the `*** Begin Patch` envelope, `apply_patch` is registered as a second
+  name, and bashkit's `patch` is left as it is.
+- If (C) is chosen, the escape acceptance reads "whatever git runs stays in the jail", as in the
+  `git` spec.
