@@ -82,7 +82,40 @@ pub struct MadeWith {
     pub models: Vec<String>,
     /// Attempts per task: the most any (model, arm) made of it.
     pub repeats: BTreeMap<String, u32>,
+    /// The host tools of each run directory the summary covers.
+    pub hosts: Vec<HostEntry>,
+}
+
+/// The host tools one run recorded, or `None` when it recorded none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostEntry {
+    /// Where they came from: `this run`, or a directory given to `report`.
+    pub source: String,
+    pub tools: Option<HostTools>,
+}
+
+/// What a run was made with, written to `run.json` when it starts. Never a
+/// URL or a key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunInfo {
     pub host: HostTools,
+    pub arms: Vec<Arm>,
+    pub model: String,
+    pub repeat: u32,
+}
+
+impl RunInfo {
+    pub fn write(&self, dir: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        let mut text = serde_json::to_string_pretty(self).unwrap_or_default();
+        text.push('\n');
+        std::fs::write(dir.join("run.json"), text)
+    }
+
+    /// The `run.json` of `dir`; `None` when missing or unreadable.
+    pub fn read(dir: &Path) -> Option<Self> {
+        serde_json::from_str(&std::fs::read_to_string(dir.join("run.json")).ok()?).ok()
+    }
 }
 
 /// Passes over attempts of one task in one column.
@@ -161,8 +194,8 @@ fn mean(sum: f64, count: usize) -> f64 {
 }
 
 impl Summary {
-    /// Summarise `records`, made on a host with `host` tools.
-    pub fn build(records: &[Record], host: HostTools) -> Self {
+    /// Summarise `records`; `hosts` says where each run's tools came from.
+    pub fn build(records: &[Record], hosts: Vec<HostEntry>) -> Self {
         let mut columns: Vec<Column> = Vec::new();
         for record in records {
             let column = Column {
@@ -282,7 +315,7 @@ impl Summary {
                 arms,
                 models,
                 repeats,
-                host,
+                hosts,
             },
             columns,
             tasks,
@@ -312,14 +345,24 @@ impl Summary {
             .map(|(task, n)| format!("{task} {n}"))
             .collect();
         let _ = writeln!(md, "- Repeats per task: {}", repeats.join(", "));
-        let _ = writeln!(md, "- bash: {}", made.host.bash);
-        let _ = writeln!(
-            md,
-            "- python3 on the jail's PATH: {}",
-            yes_no(made.host.python3)
-        );
-        let _ = writeln!(md, "- perl on the jail's PATH: {}", yes_no(made.host.perl));
-        let _ = writeln!(md, "- bwrap: {}", made.host.bwrap);
+        for entry in &made.hosts {
+            match &entry.tools {
+                Some(host) => {
+                    let _ = writeln!(
+                        md,
+                        "- Host tools ({}): {}; python3 on the jail's PATH: {}; perl: {}; bwrap: {}",
+                        entry.source,
+                        host.bash,
+                        yes_no(host.python3),
+                        yes_no(host.perl),
+                        host.bwrap
+                    );
+                }
+                None => {
+                    let _ = writeln!(md, "- Host tools ({}): unknown", entry.source);
+                }
+            }
+        }
         if self.skipped_lines > 0 {
             let _ = writeln!(
                 md,
@@ -473,13 +516,16 @@ mod tests {
         }
     }
 
-    fn host() -> HostTools {
-        HostTools {
-            bash: "GNU bash, version 5.2".into(),
-            python3: true,
-            perl: false,
-            bwrap: "bubblewrap 0.9".into(),
-        }
+    fn host() -> Vec<HostEntry> {
+        vec![HostEntry {
+            source: "this run".into(),
+            tools: Some(HostTools {
+                bash: "GNU bash, version 5.2".into(),
+                python3: true,
+                perl: false,
+                bwrap: "bubblewrap 0.9".into(),
+            }),
+        }]
     }
 
     #[test]

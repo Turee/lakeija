@@ -13,7 +13,7 @@ use lakeija_config::{Dirs, ModelSettings};
 
 use crate::attempt::{Arm, ModelSource, Plan};
 use crate::suite::run_suite;
-use crate::summary::{HostTools, Summary, read_results, write_summary};
+use crate::summary::{HostEntry, RunInfo, Summary, read_results, write_summary};
 use crate::task::load_tasks;
 
 /// Run coding tasks against a model and report how it did.
@@ -235,7 +235,12 @@ pub async fn run_cli(
 fn report(args: &ReportArgs, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let mut records = Vec::new();
     let mut skipped = 0;
+    let mut hosts = Vec::new();
     for dir in &args.dirs {
+        hosts.push(HostEntry {
+            source: dir.display().to_string(),
+            tools: RunInfo::read(dir).map(|info| info.host),
+        });
         let path = dir.join("results.jsonl");
         match read_results(&path) {
             Ok((mut more, torn)) => {
@@ -259,7 +264,7 @@ fn report(args: &ReportArgs, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
             if skipped == 1 { "" } else { "s" }
         );
     }
-    let mut summary = Summary::build(&records, HostTools::detect());
+    let mut summary = Summary::build(&records, hosts);
     summary.skipped_lines = skipped;
     if let Some(dir) = &args.out
         && let Err(error) = write_summary(dir, &summary)

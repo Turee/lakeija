@@ -9,7 +9,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 use crate::attempt::{ModelSource, Plan, Record, attempt};
-use crate::summary::{HostTools, Summary, write_summary};
+use crate::summary::{HostEntry, HostTools, RunInfo, Summary, write_summary};
 
 /// Run every task x arm x repeat of `plan`, at most `plan.jobs` at a time.
 /// Each record is appended to `out/results.jsonl` and its transcript written
@@ -23,6 +23,14 @@ pub async fn run_suite(
     mut on_done: impl FnMut(&Record),
 ) -> std::io::Result<Vec<Record>> {
     std::fs::create_dir_all(out.join("transcripts"))?;
+    let host = HostTools::detect();
+    RunInfo {
+        host: host.clone(),
+        arms: plan.arms.clone(),
+        model: models.model_name(),
+        repeat: plan.repeat,
+    }
+    .write(out)?;
     let results = Arc::new(Mutex::new(
         OpenOptions::new()
             .create(true)
@@ -91,6 +99,15 @@ pub async fn run_suite(
     }
     records.sort_by_key(|(at, _)| *at);
     let records: Vec<Record> = records.into_iter().map(|(_, record)| record).collect();
-    write_summary(out, &Summary::build(&records, HostTools::detect()))?;
+    write_summary(
+        out,
+        &Summary::build(
+            &records,
+            vec![HostEntry {
+                source: "this run".into(),
+                tools: Some(host),
+            }],
+        ),
+    )?;
     Ok(records)
 }
