@@ -36,6 +36,22 @@ transcript.
   `git` command for history is planned.
 - **Text work in-process.** The shell's own commands run inside the lakeija process over
   bashkit, with no network and no host processes.
+- **Editing with `apply-patch`.** The model edits files with `apply-patch` (also `apply_patch`),
+  next to bashkit's own `patch` for unified diffs. It takes a patch in the `*** Begin Patch`
+  envelope on stdin or as one argument, finds hunks by their context lines, and applies the
+  whole patch or nothing. Paths must be under `/work`, and `.git` stays read-only.
+
+  ```sh
+  apply-patch <<'EOF'
+  *** Begin Patch
+  *** Add File: notes.txt
+  +a new file
+  *** Update File: src/main.rs
+  -old line
+  +new line
+  *** End Patch
+  EOF
+  ```
 
 ## Build
 

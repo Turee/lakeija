@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::json;
 
+use crate::apply_patch::ApplyPatch;
 use crate::budget::BudgetMeter;
 use crate::commands::{HostProcess, RegisteredCommand, prompt_listing, shadowing};
 use crate::finish::{Finish, FinishSlot};
@@ -45,6 +46,15 @@ You are a coding agent. You work through one tool, `bash`: a virtual bash on the
 - Your brief, the task to do, is in /task/brief.md (read-only).
 - Your budgets, and what is left of them, are in /task/budget (read-only).
 - {host}
+- Edit files with `apply-patch`, a patch on stdin: whole files added, deleted or changed, or \
+nothing. Hunks are found by their context lines. Example:
+apply-patch <<'EOF'
+*** Begin Patch
+*** Update File: src/main.rs
+-old line
++new line
+*** End Patch
+EOF
 - .git is read-only and git writes are not allowed.
 - End the run with `finish <done|ask|failed> <reason>`: `done` when the task is complete, `ask` \
 when you need an answer from whoever gave you the task (the reason is your question), `failed` \
@@ -171,17 +181,20 @@ pub async fn run(
     let shadows = shadowing(&commands);
     let root = std::fs::canonicalize(&settings.project_dir)
         .unwrap_or_else(|_| settings.project_dir.clone());
-    let mut host_commands: Vec<Arc<dyn HostCommand>> = commands
-        .iter()
-        .map(|command| {
-            Arc::new(HostProcess::new(
-                command.clone(),
-                root.clone(),
-                settings.shell.timeout,
-                settings.shell.output_budget,
-            )) as Arc<dyn HostCommand>
-        })
-        .collect();
+    // The run's own commands come first, so that a host command of the same
+    // name replaces them.
+    let mut host_commands: Vec<Arc<dyn HostCommand>> = vec![
+        Arc::new(ApplyPatch::new("apply-patch")),
+        Arc::new(ApplyPatch::new("apply_patch")),
+    ];
+    host_commands.extend(commands.iter().map(|command| {
+        Arc::new(HostProcess::new(
+            command.clone(),
+            root.clone(),
+            settings.shell.timeout,
+            settings.shell.output_budget,
+        )) as Arc<dyn HostCommand>
+    }));
     host_commands.extend(settings.shell.host_commands);
     // Last, so that it wins over a host command of the same name.
     host_commands.push(Arc::new(Finish::new(finish.clone())));
