@@ -765,3 +765,60 @@ async fn a_missing_project_directory_is_a_setup_error() {
         .expect("setup should fail");
     assert!(error.to_string().contains("nope"), "{error}");
 }
+
+// Requirement: .git is read-only (at any depth)
+
+const NESTED_HEAD: &str = "ref: refs/heads/main\n";
+
+fn with_nested_git(project: &Path) {
+    let git = project.join("vendor").join("foo").join(".git");
+    fs::create_dir_all(&git).unwrap();
+    fs::write(git.join("config"), GIT_CONFIG).unwrap();
+    fs::write(git.join("HEAD"), NESTED_HEAD).unwrap();
+}
+
+#[tokio::test]
+async fn writing_a_nested_git_config_fails() {
+    let fx = fixture();
+    with_nested_git(&fx.project);
+    let mut shell = shell(&fx.project).await;
+    let result = shell.run("echo x >> vendor/foo/.git/config").await;
+    assert_eq!(result.exit_code, 1, "{result:?}");
+    assert_read_only_error(&result);
+    let config = fx.project.join("vendor/foo/.git/config");
+    assert_eq!(fs::read_to_string(config).unwrap(), GIT_CONFIG);
+}
+
+#[tokio::test]
+async fn a_link_into_a_nested_git_does_not_open_it() {
+    let fx = fixture();
+    with_nested_git(&fx.project);
+    let mut shell = shell(&fx.project).await;
+    let result = shell
+        .run("ln -s vendor/foo/.git g && echo x >> g/config")
+        .await;
+    assert_ne!(result.exit_code, 0, "{result:?}");
+    let config = fx.project.join("vendor/foo/.git/config");
+    assert_eq!(fs::read_to_string(config).unwrap(), GIT_CONFIG);
+}
+
+#[tokio::test]
+async fn creating_git_at_depth_fails() {
+    let fx = fixture();
+    fs::create_dir_all(fx.project.join("sub")).unwrap();
+    let mut shell = shell(&fx.project).await;
+    for command in ["mkdir -p sub/.git", "echo gitdir: /tmp/x > sub/.git"] {
+        let result = shell.run(command).await;
+        assert_ne!(result.exit_code, 0, "{command}: {result:?}");
+    }
+    assert!(!fx.project.join("sub").join(".git").exists());
+}
+
+#[tokio::test]
+async fn nested_git_can_still_be_read() {
+    let fx = fixture();
+    with_nested_git(&fx.project);
+    let mut shell = shell(&fx.project).await;
+    let read = shell.run("cat vendor/foo/.git/HEAD").await;
+    assert_eq!(read.stdout, NESTED_HEAD);
+}

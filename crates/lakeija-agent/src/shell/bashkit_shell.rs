@@ -3,7 +3,7 @@
 //! The virtual file system of a run:
 //! - `/work` is the project directory, read-write, and the starting directory.
 //!   It is a bashkit `RealFs`, which keeps `..` and symlinks inside the
-//!   project; [`GitGuardFs`] on top refuses every change to `/work/.git`,
+//!   project; [`GitGuardFs`] on top refuses every change to a `.git` at any depth of `/work`,
 //!   for a `.git` directory and a `.git` file alike, and to the project
 //!   config `/work/lakeija.json`.
 //! - `/task` is [`TaskFs`], read-only: `brief.md` is the brief, and the
@@ -370,8 +370,8 @@ impl FileSystemExt for TaskFs {
     }
 }
 
-/// Wraps the project's file system and refuses every change to `.git` at its
-/// root, whether `.git` is a directory or a file (a git worktree's pointer),
+/// Wraps the project's file system and refuses every change to `.git` at any
+/// depth, nested repositories included, whether `.git` is a directory or a file (a git worktree's pointer),
 /// or does not exist yet, and to `lakeija.json` at its root. Reads pass
 /// through.
 ///
@@ -409,10 +409,10 @@ impl GitGuardFs {
     }
 }
 
-/// Whether `path`, relative to the project root, is `.git` or inside it, or
+/// Whether `path`, relative to the project root, is or is inside a `.git`, or
 /// is the project config.
 fn is_protected(path: &Path) -> bool {
-    starts_with_git(path) || is_project_config(path)
+    has_git_component(path) || is_project_config(path)
 }
 
 /// Whether `path` is `lakeija.json` at the project root, ignoring case for
@@ -428,15 +428,13 @@ fn is_project_config(path: &Path) -> bool {
         && names.next().is_none()
 }
 
-/// Whether the first normal component of `path` is `.git`, ignoring case for
-/// case-insensitive host file systems.
-fn starts_with_git(path: &Path) -> bool {
-    path.components()
-        .find_map(|c| match c {
-            Component::Normal(name) => Some(name),
-            _ => None,
-        })
-        .is_some_and(|name| name.eq_ignore_ascii_case(".git"))
+/// Whether any normal component of `path` is `.git`, at any depth, ignoring
+/// case for case-insensitive host file systems.
+fn has_git_component(path: &Path) -> bool {
+    path.components().any(|c| match c {
+        Component::Normal(name) => name.eq_ignore_ascii_case(".git"),
+        _ => false,
+    })
 }
 
 /// `path` with its longest existing ancestor canonicalised and the rest kept.
