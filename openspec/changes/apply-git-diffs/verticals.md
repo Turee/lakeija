@@ -48,14 +48,14 @@ describes git diffs. `inspect(patch, base)` is public for the evals.
 
 **Acceptance:**
 
-- [ ] 1.1 The real-output table passes. For each case, `git diff` (default, `-U0`, `-U1`, `--no-prefix`, `-M`), `git format-patch -1 --stdout` and `diff -ruN` are applied to a copy of the old tree, and the copy equals the new tree byte for byte. Cases cover CRLF, no final newline on either side, empty files, add, delete, rename with and without edits, a mode-only change, several files and hunks, and lines starting with `-- `, `++`, `@@` and `\`
-- [ ] 1.2 Wrong line numbers, wrong counts and a bare `@@` apply as their spec scenarios say; of several fitting places, the one nearest the drift-adjusted hint wins, ties to the earlier
-- [ ] 1.3 Hunks out of order apply; overlapping hunks fail with exit 1, naming the file and both hunks, and nothing changes
-- [ ] 1.4 A mode-only change reports `M <path> (mode ignored)`. Binary, `120000`, `160000` and copy diffs refuse the whole patch with exit 1 before any write
-- [ ] 1.5 Prose, a Markdown fence and format-patch headers and trailers around the diff are ignored. A hunk before any file header exits 2 with the spec's message
-- [ ] 1.6 `apply-patch fix.diff` reads the file; a missing file exits 2 naming it; `--check` reports without writing
-- [ ] 1.7 `.git`, outside-`/work` and late-write rollback behave for git diffs as for the envelope; every existing `tests/apply_patch.rs` envelope test still passes (the old not-a-patch test rewritten to the new spec)
-- [ ] 1.8 Empty input, prose only, and `---`/`+++` headers with no hunk and no file operation each exit 1 with the one message showing the smallest valid git diff, and change nothing
+- [x] 1.1 The real-output table passes. For each case, `git diff` (default, `-U0`, `-U1`, `--no-prefix`, `-M`), `git format-patch -1 --stdout` and `diff -ruN` are applied to a copy of the old tree, and the copy equals the new tree byte for byte. Cases cover CRLF, no final newline on either side, empty files, add, delete, rename with and without edits, a mode-only change, several files and hunks, and lines starting with `-- `, `++`, `@@` and `\`
+- [x] 1.2 Wrong line numbers, wrong counts and a bare `@@` apply as their spec scenarios say; of several fitting places, the one nearest the drift-adjusted hint wins, ties to the earlier
+- [x] 1.3 Hunks out of order apply; overlapping hunks fail with exit 1, naming the file and both hunks, and nothing changes
+- [x] 1.4 A mode-only change reports `M <path> (mode ignored)`. Binary, `120000`, `160000` and copy diffs refuse the whole patch with exit 1 before any write
+- [x] 1.5 Prose, a Markdown fence and format-patch headers and trailers around the diff are ignored. A hunk before any file header exits 2 with the spec's message
+- [x] 1.6 `apply-patch fix.diff` reads the file; a missing file exits 2 naming it; `--check` reports without writing
+- [x] 1.7 `.git`, outside-`/work` and late-write rollback behave for git diffs as for the envelope; every existing `tests/apply_patch.rs` envelope test still passes (the old not-a-patch test rewritten to the new spec)
+- [x] 1.8 Empty input, prose only, and `---`/`+++` headers with no hunk and no file operation each exit 1 with the one message showing the smallest valid git diff, and change nothing
 
 ## 2. Forgiving matcher and repairable errors <a id="v2-forgiving-matcher-and-repairable-errors"></a>
 
