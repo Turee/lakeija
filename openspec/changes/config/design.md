@@ -6,6 +6,9 @@
   and 4 h and a single home `model` confirmed; `git` stays reserved in a plain constant, since
   how git is provided is still with the operator.
 - **Reviewed commit:** 825674b (review of 212819c plus the amendment)
+- **Amendment approved:** by the project orchestrator of lakeija, 2026-12-10: "(a) approved, as
+  an amendment to vertical 3" - `/work/lakeija.json` read-only from the shell (decision
+  "lakeija.json is read-only" below).
 
 <!-- Never infer approval from this file existing. After a change to behaviour, scope,
      acceptance, blockers or a tier, append a new approval below the old one. In this project the
@@ -130,6 +133,16 @@ second outcome would lift that reservation. A standard utility the shell lacks (
 shadows nothing and may be registered: a project's real `cc` gives the model what its training
 expects. *Alternative (dropped in review):* also reject the POSIX.1-2017 utility list - it
 replaces nothing the shell has, so it is not shadowing.
+
+**lakeija.json is read-only** (amendment, 2026-12-10). The model could otherwise write
+`/work/lakeija.json` and register a host command that a later run executes. `GitGuardFs` gets
+one more protected path next to the `.git` rule: `lakeija.json` at the project root, checked the
+same two ways (as given and with the parent resolved on the host, and the link target for
+`symlink`/`rename`), refusing write, append, remove, rename from or onto it, copy onto it,
+chmod, mtime and mkfifo. The edit is additive - a second name in the existing check, not a
+rewrite - because editing-and-git's vertical 1 changes the same guard to apply `.git` at any
+depth; whoever merges second rebases. Not a full barrier: a registered build or test command
+still runs project code the model can edit, and the README says so.
 
 **Extra arguments: yes.** `tests some_file` is the common use. The call's arguments are appended
 to `argv` as separate entries (`Command::new(argv[0]).args(&argv[1..]).args(call_args)`), never

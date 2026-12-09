@@ -27,3 +27,27 @@ without existing host commands having to change.
 
 - **WHEN** a host command that reports its working directory is called after `cd src`
 - **THEN** it receives `/work/src`
+
+### Requirement: lakeija.json is read-only
+
+The shell SHALL make the project config `lakeija.json` at the project root read-only, as it does
+`.git`: writing, appending, removing, renaming it or renaming onto it, changing its mode, and
+doing any of these through a symlink SHALL fail with a shell error and an exit code, and the file
+on disk SHALL stay unchanged. Reading it SHALL work. A run therefore cannot register a host
+command for a later run.
+
+#### Scenario: Writing lakeija.json fails
+
+- **WHEN** the project has a `lakeija.json` and the shell runs `echo '{}' > lakeija.json`, then `rm lakeija.json`, then `mv lakeija.json x`
+- **THEN** each has a non-zero exit code and stderr saying the file system is read-only
+- **AND** `lakeija.json` on disk is unchanged
+
+#### Scenario: Creating it and going through a link fail too
+
+- **WHEN** the project has no `lakeija.json` and the shell runs `echo '{}' > lakeija.json`, and in a project that has one, `ln -s lakeija.json l && echo x >> l` and `echo '{}' > n && mv n lakeija.json`
+- **THEN** each fails with a non-zero exit code and no `lakeija.json` is created or changed on disk
+
+#### Scenario: Reading it works
+
+- **WHEN** the shell runs `cat lakeija.json`
+- **THEN** stdout holds the file's content
