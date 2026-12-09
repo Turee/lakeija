@@ -24,5 +24,11 @@ jobs:
       - name: Run clippy
         run: nix develop -c cargo clippy --workspace --all-targets -- -D warnings
 
+      # The git tests need bubblewrap's jail, which needs unprivileged user
+      # namespaces; Ubuntu restricts them through AppArmor. Without this the
+      # git tests fail: they are never skipped.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       - name: Run tests
         run: nix develop -c cargo test --workspace
