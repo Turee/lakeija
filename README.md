@@ -466,8 +466,16 @@ CI runs the same three commands.
 ## Evals
 
 `lakeija-evals` measures how a model does on coding tasks when it works through lakeija. It
-answers one question: does lakeija's virtual shell cost the model anything compared with a real
-bash? It runs every task with the same model, loop, budgets and host commands (`finish`,
+is there to answer four questions with numbers:
+
+1. Does a model do the tasks as well through lakeija's virtual shell as through a real bash?
+2. How do small and large models compare? Run each model and compare them with `report`.
+3. Is the `apply-patch` format right for models? See how often patches fail and how often the
+   model recovers.
+4. Where does the virtual shell trip models? See the not-found commands and the most frequent
+   failures.
+
+It runs every task with the same model, loop, budgets and host commands (`finish`,
 `apply-patch`, `git`, your registered commands) in two arms, and reports pass rates, turns,
 tokens, wall time, failing commands and patch failures.
 
