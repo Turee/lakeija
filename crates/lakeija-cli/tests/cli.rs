@@ -4,9 +4,9 @@
 
 use std::collections::VecDeque;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
@@ -58,9 +58,35 @@ async fn endpoint(replies: Vec<Value>) -> MockServer {
     server
 }
 
+/// The state home of the tests that do not look at their sessions: one
+/// directory for the whole test process, emptied when it starts, so that no
+/// test writes to the real home and the leftovers do not pile up.
+fn shared_state_home() -> &'static Path {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("state-home");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    })
+}
+
 fn bare_lakeija() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_lakeija"));
-    command.env_clear();
+    command
+        .env_clear()
+        .env("XDG_STATE_HOME", shared_state_home());
+    command
+}
+
+/// `lakeija resume`, configured for `server`, with its own state home.
+fn lakeija_resume(server: &MockServer, state: &Path) -> Command {
+    let mut command = bare_lakeija();
+    command
+        .env("XDG_STATE_HOME", state)
+        .env("LAKEIJA_BASE_URL", format!("{}/v1", server.uri()))
+        .env("LAKEIJA_MODEL", "test-model")
+        .arg("resume");
     command
 }
 
@@ -90,15 +116,55 @@ fn text(bytes: &[u8]) -> &str {
     std::str::from_utf8(bytes).unwrap()
 }
 
-/// The run result: stdout must be exactly one JSON object.
+/// The run result: stdout must be exactly one JSON object, with a `session`
+/// unless the command failed before it had one.
 fn result(output: &Output) -> Value {
     let value: Value = serde_json::from_str(text(&output.stdout))
         .unwrap_or_else(|error| panic!("stdout is not one JSON value ({error}): {output:?}"));
     let object = value.as_object().expect("a JSON object");
     let mut keys: Vec<_> = object.keys().map(String::as_str).collect();
     keys.sort_unstable();
-    assert_eq!(keys, ["outcome", "reason", "turns", "usage"]);
+    let with_session = ["outcome", "reason", "session", "turns", "usage"];
+    let without = ["outcome", "reason", "turns", "usage"];
+    assert!(keys == with_session || keys == without, "{keys:?}");
     value
+}
+
+/// The result of a command that got as far as a session.
+fn session_result(output: &Output) -> Value {
+    let value = result(output);
+    assert!(value["session"].is_string(), "{output:?}");
+    value
+}
+
+/// A session's directory under `state`.
+fn session_dir(state: &Path, result: &Value) -> PathBuf {
+    let id = result["session"].as_str().unwrap();
+    state.join("lakeija/sessions").join(id)
+}
+
+/// The request bodies the endpoint got, in order.
+async fn requests(server: &MockServer) -> Vec<Value> {
+    let requests = server.received_requests().await.unwrap();
+    requests
+        .iter()
+        .map(|request| serde_json::from_slice(&request.body).unwrap())
+        .collect()
+}
+
+/// Every file under `dir`, with its text.
+fn files(dir: &Path) -> Vec<(PathBuf, String)> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files(&path));
+        } else {
+            let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+            found.push((path, text));
+        }
+    }
+    found
 }
 
 async fn first_user_message(server: &MockServer) -> String {
@@ -136,8 +202,11 @@ async fn a_task_end_to_end() {
 
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(read(&project.path().join("x.txt")), "hi\n");
+    let mut expected = result(&output);
+    assert!(expected["session"].is_string());
+    expected.as_object_mut().unwrap().remove("session");
     assert_eq!(
-        result(&output),
+        expected,
         json!({
             "outcome": "done",
             "reason": "wrote x.txt",
@@ -563,4 +632,435 @@ async fn a_shadowing_command_name_ends_before_any_request() {
         assert!(stderr.contains(part), "{stderr}");
     }
     assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_session_on_disk() {
+    let server = endpoint(vec![bash("finish done ok")]).await;
+    let project = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+
+    let output = output(
+        lakeija_run(&server)
+            .env("XDG_STATE_HOME", state.path())
+            .current_dir(project.path())
+            .arg("write the readme"),
+        "",
+    );
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let result = session_result(&output);
+    let id = result["session"].as_str().unwrap();
+    let sessions = state.path().join("lakeija/sessions");
+    let dir = sessions.join(id);
+    assert!(dir.is_dir(), "{dir:?}");
+    assert_eq!(std::fs::read_dir(&sessions).unwrap().count(), 1);
+    let meta: Value = serde_json::from_str(&read(&dir.join("meta.json"))).unwrap();
+    assert_eq!(meta["outcome"], "done");
+    assert_eq!(meta["status"], "ended");
+    assert_eq!(meta["id"], id);
+    assert_eq!(read(&dir.join("brief.md")), "write the readme");
+    assert!(text(&output.stderr).contains(id), "{output:?}");
+}
+
+#[tokio::test]
+async fn answering_an_ask_end_to_end() {
+    let server = endpoint(vec![
+        bash("finish ask 'which port?'"),
+        bash("finish done using 8080"),
+    ])
+    .await;
+    let project = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+
+    let first = output(
+        lakeija_run(&server)
+            .env("XDG_STATE_HOME", state.path())
+            .arg("--dir")
+            .arg(project.path())
+            .arg("serve it"),
+        "",
+    );
+    assert_eq!(first.status.code(), Some(4), "{first:?}");
+    let first_result = session_result(&first);
+    assert_eq!(first_result["reason"], "which port?");
+    let id = first_result["session"].as_str().unwrap();
+
+    let second = output(
+        lakeija_resume(&server, state.path())
+            .arg("--dir")
+            .arg(project.path())
+            .args([id, "use", "8080"]),
+        "",
+    );
+
+    assert_eq!(second.status.code(), Some(0), "{second:?}");
+    let second_result = session_result(&second);
+    assert_eq!(second_result["session"], id);
+    assert_eq!(second_result["reason"], "using 8080");
+    assert_eq!(second_result["turns"], 1);
+
+    // The whole second request: the system prompt, the first run's
+    // conversation as it was, and the note with the answer.
+    let requests = requests(&server).await;
+    assert_eq!(requests.len(), 2);
+    let system = requests[0]["messages"][0]["content"].as_str().unwrap();
+    assert!(system.contains("bash"), "{system}");
+    assert_eq!(
+        requests[1]["messages"],
+        json!([
+            { "role": "system", "content": system },
+            { "role": "user", "content": "serve it" },
+            {
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{
+                    "id": "call",
+                    "type": "function",
+                    "function": {
+                        "name": "bash",
+                        "arguments": json!({ "command": "finish ask 'which port?'" }).to_string(),
+                    },
+                }],
+            },
+            { "role": "tool", "tool_call_id": "call", "content": "[exit 0]" },
+            {
+                "role": "user",
+                "content": "[lakeija] The run was resumed with a new shell: the working \
+        directory is /work, variables and functions are gone, and only files under /work were kept.\n\n\
+        use 8080",
+            },
+        ])
+    );
+}
+
+#[tokio::test]
+async fn resume_without_a_message_is_a_usage_error() {
+    let server = endpoint(vec![bash("finish ask 'which port?'")]).await;
+    let project = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let first = output(
+        lakeija_run(&server)
+            .env("XDG_STATE_HOME", state.path())
+            .current_dir(project.path())
+            .arg("serve it"),
+        "",
+    );
+    let id = session_result(&first)["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    for (args, stdin) in [(vec![id.as_str()], ""), (vec![id.as_str(), "  "], "")] {
+        let output = output(
+            lakeija_resume(&server, state.path())
+                .current_dir(project.path())
+                .args(&args),
+            stdin,
+        );
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(text(&output.stderr).contains("Usage:"), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+    }
+    let output = output(
+        lakeija_resume(&server, state.path())
+            .current_dir(project.path())
+            .args([id.as_str(), "--message", "-"]),
+        "",
+    );
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn the_message_from_stdin_or_a_file() {
+    let server = endpoint(vec![
+        bash("finish ask 'which port?'"),
+        bash("finish ask 'sure?'"),
+        bash("finish done ok"),
+    ])
+    .await;
+    let project = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let first = output(
+        lakeija_run(&server)
+            .env("XDG_STATE_HOME", state.path())
+            .current_dir(project.path())
+            .arg("serve it"),
+        "",
+    );
+    let id = session_result(&first)["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let second = output(
+        lakeija_resume(&server, state.path())
+            .current_dir(project.path())
+            .args([id.as_str(), "--message", "-"]),
+        "port 9090\n",
+    );
+    assert_eq!(second.status.code(), Some(4), "{second:?}");
+    std::fs::write(project.path().join("answer.txt"), "yes, sure").unwrap();
+    let third = output(
+        lakeija_resume(&server, state.path())
+            .current_dir(project.path())
+            .args([id.as_str(), "--message", "answer.txt"]),
+        "",
+    );
+    assert_eq!(third.status.code(), Some(0), "{third:?}");
+
+    let requests = requests(&server).await;
+    let user_texts = |request: &Value| -> Vec<String> {
+        request["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|message| message["role"] == "user")
+            .map(|message| message["content"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let texts = user_texts(&requests[2]);
+    assert!(texts[1].ends_with("port 9090\n"), "{texts:?}");
+    assert!(texts[2].ends_with("yes, sure"), "{texts:?}");
+}
+
+#[tokio::test]
+async fn an_unknown_or_malformed_session() {
+    let server = endpoint(vec![]).await;
+    let project = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let unknown = "01990000-0000-7000-8000-000000000000";
+
+    for id in [unknown, "../../etc", "NOT-AN-ID"] {
+        let output = output(
+            lakeija_resume(&server, state.path())
+                .current_dir(project.path())
+                .args([id, "go on"]),
+            "",
+        );
+        assert_eq!(output.status.code(), Some(3), "{id}: {output:?}");
+        let result = result(&output);
+        assert_eq!(result["outcome"], "error");
+        assert!(result["reason"].as_str().unwrap().contains(id), "{result}");
+        assert!(text(&output.stderr).contains(id), "{output:?}");
+        assert!(result.get("session").is_none());
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_state_directory_that_is_not_writable() {
+    use std::os::unix::fs::PermissionsExt;
+    let server = endpoint(vec![]).await;
+    let project = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(state.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+
+    let output = output(
+        lakeija_run(&server)
+            .env("XDG_STATE_HOME", state.path())
+            .current_dir(project.path())
+            .arg("task"),
+        "",
+    );
+
+    std::fs::set_permissions(state.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let result = result(&output);
+    assert_eq!(result["outcome"], "error");
+    let reason = result["reason"].as_str().unwrap();
+    assert!(reason.contains(state.path().to_str().unwrap()), "{reason}");
+    assert!(text(&output.stderr).contains(reason), "{output:?}");
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn no_state_directory_at_all() {
+    let server = endpoint(vec![]).await;
+    let project = tempfile::tempdir().unwrap();
+
+    let output = output(
+        lakeija_run(&server)
+            .env_remove("XDG_STATE_HOME")
+            .current_dir(project.path())
+            .arg("task"),
+        "",
+    );
+
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert_eq!(result(&output)["outcome"], "error");
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.contains("XDG_STATE_HOME") && stderr.contains("HOME"),
+        "{stderr}"
+    );
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn resume_from_another_project() {
+    let server = endpoint(vec![bash("finish ask 'which port?'")]).await;
+    let project = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let first = output(
+        lakeija_run(&server)
+            .env("XDG_STATE_HOME", state.path())
+            .current_dir(project.path())
+            .arg("serve it"),
+        "",
+    );
+    let id = session_result(&first)["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let output = output(
+        lakeija_resume(&server, state.path())
+            .arg("--dir")
+            .arg(other.path())
+            .args([id.as_str(), "go on"]),
+        "",
+    );
+
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let result = result(&output);
+    assert_eq!(result["outcome"], "error");
+    let reason = result["reason"].as_str().unwrap();
+    for dir in [project.path(), other.path()] {
+        let dir = dir.canonicalize().unwrap();
+        assert!(reason.contains(dir.to_str().unwrap()), "{reason}");
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_config_error_on_resume_names_the_session() {
+    let server = endpoint(vec![bash("finish ask 'which port?'")]).await;
+    let project = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let first = output(
+        lakeija_run(&server)
+            .env("XDG_STATE_HOME", state.path())
+            .current_dir(project.path())
+            .arg("serve it"),
+        "",
+    );
+    let id = session_result(&first)["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    std::fs::write(project.path().join("lakeija.json"), r#"{"model": {}}"#).unwrap();
+
+    let output = output(
+        lakeija_resume(&server, state.path())
+            .current_dir(project.path())
+            .args([id.as_str(), "go on"]),
+        "",
+    );
+
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let result = session_result(&output);
+    assert_eq!(result["session"], id.as_str());
+    assert!(result["reason"].as_str().unwrap().contains("lakeija.json"));
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn the_api_key_stays_out_of_the_session() {
+    let server = endpoint(vec![bash("echo hi"), bash("finish done ok")]).await;
+    let project = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+
+    let output = output(
+        lakeija_run(&server)
+            .env("XDG_STATE_HOME", state.path())
+            .env("LAKEIJA_API_KEY", "sk-test-secret")
+            .current_dir(project.path())
+            .arg("task"),
+        "",
+    );
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        requests[0].headers["authorization"],
+        "Bearer sk-test-secret"
+    );
+    let dir = session_dir(state.path(), &session_result(&output));
+    let found = files(&dir);
+    assert!(found.len() >= 3, "{found:?}");
+    for (path, contents) in found {
+        assert!(!contents.contains("sk-test-secret"), "{path:?}");
+    }
+}
+
+#[tokio::test]
+async fn continuing_after_the_budget_ran_out() {
+    let idle = json!({ "role": "assistant", "content": "hm" });
+    let server = endpoint(vec![idle.clone(), idle, bash("finish done ok")]).await;
+    let project = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let first = output(
+        lakeija_run(&server)
+            .env("XDG_STATE_HOME", state.path())
+            .env("LAKEIJA_MAX_TURNS", "2")
+            .current_dir(project.path())
+            .arg("task"),
+        "",
+    );
+    assert_eq!(first.status.code(), Some(5), "{first:?}");
+    let first_result = session_result(&first);
+    let id = first_result["session"].as_str().unwrap();
+
+    let second = output(
+        lakeija_resume(&server, state.path())
+            .env("LAKEIJA_MAX_TURNS", "2")
+            .current_dir(project.path())
+            .args([id, "continue"]),
+        "",
+    );
+
+    assert_eq!(second.status.code(), Some(0), "{second:?}");
+    let second_result = session_result(&second);
+    assert_eq!(second_result["turns"], 1);
+    let meta: Value = serde_json::from_str(&read(
+        &session_dir(state.path(), &second_result).join("meta.json"),
+    ))
+    .unwrap();
+    assert_eq!(meta["invocations"], 2);
+    assert_eq!(meta["turns"], 3);
+    assert_eq!(meta["outcome"], "done");
+    assert_eq!(
+        meta["usage"],
+        json!({ "input_tokens": 33, "output_tokens": 21 })
+    );
+}
+
+#[test]
+fn the_help_describes_sessions_and_exit_codes() {
+    for command in ["run", "resume"] {
+        let output = output(bare_lakeija().args([command, "--help"]), "");
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let help = text(&output.stdout);
+        assert!(help.contains("session"), "{command}: {help}");
+        assert!(help.contains("Exit codes"), "{command}: {help}");
+        for code in [
+            "0 done",
+            "1 failed",
+            "2 usage",
+            "3 error",
+            "4 ask",
+            "5 budget_exhausted",
+        ] {
+            assert!(help.contains(code), "{command}: {code}: {help}");
+        }
+    }
+    let help = output(bare_lakeija().args(["resume", "--help"]), "");
+    let help = text(&help.stdout);
+    assert!(
+        help.contains("/work") && help.contains("--message"),
+        "{help}"
+    );
 }
