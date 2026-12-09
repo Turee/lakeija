@@ -463,13 +463,121 @@ nix develop -c cargo test --workspace
 
 CI runs the same three commands.
 
+## Evals
+
+`lakeija-evals` measures how a model does on coding tasks when it works through lakeija. It
+answers one question: does lakeija's virtual shell cost the model anything compared with a real
+bash? It runs every task with the same model, loop, budgets and host commands (`finish`,
+`apply-patch`, `git`, your registered commands) in two arms, and reports pass rates, turns,
+tokens, wall time, failing commands and patch failures.
+
+### The two arms
+
+Both arms are the default.
+
+- **`lakeija`**: the shell `lakeija run` gives the model, the virtual bash over `/work`.
+- **`baseline`**: a real `bash` in a bubblewrap jail. It starts in `/work`, a copy of the
+  project that it may read and write, and has a private writable `/tmp`. It sees `/usr`, `/bin`,
+  `/sbin`, `/lib`, `/lib64`, `/etc` and, where they exist, `/nix/store` and `/run/current-system`
+  read-only, and may run any program found there. lakeija's own commands are bridged in, so
+  `apply-patch`, `finish`, `git` and registered commands work as in the other arm.
+
+  The baseline may not reach the network, see your home directory, other host paths or host
+  processes, or write `.git`, `lakeija.json` or `/task`. Its environment holds only `PATH`,
+  `HOME=/tmp`, `LANG` and `TERM=dumb`, so no key reaches it. Nothing it starts outlives the
+  attempt. A shell that times out or exits is killed and restarted in `/work`, with its state
+  lost.
+
+`--arm baseline` needs bubblewrap (`bwrap`) and user namespaces. Without a working jail it
+refuses and exits 2; it never runs unjailed. `--arm lakeija` needs no jail.
+
+### Tasks
+
+A task is a directory under `crates/lakeija-evals/tasks/`, named for the task:
+
+- `task.json`: `expect` (`done` or `ask`, default `done`) and optional `budgets` (`max_turns`,
+  `max_tokens`, `max_wall_time_secs`, `command_timeout_secs`). No other key is allowed.
+- `brief.md`: the brief the model gets.
+- `project/`: the fixture, which may hold a `lakeija.json`.
+- `check.sh`: run after the attempt with the host's bash in the copy, with a 60 second timeout
+  and `LAKEIJA_EVAL_OUTCOME`, `LAKEIJA_EVAL_REASON` and `LAKEIJA_EVAL_TASK` set. Exit 0 means
+  the work is right.
+- `setup.sh`: optional, runs in the copy before the agent, with a fixed git identity and dates
+  so commit ids are the same on every attempt.
+- `solution.sh`: required when `expect` is `done`. It is never shown to the model.
+
+An attempt passes only when the run's outcome equals `expect` and `check.sh` exits 0. Each
+attempt works on a fresh copy of `project/`, so attempts never share files.
+
+To add a task, create the directory with these files and run `cargo test`. Every shipped task
+is checked without a model: for `done`, the check must fail after `setup.sh` alone and pass
+after `solution.sh`; for `ask`, it must pass on the untouched fixture. A malformed task (a
+missing file, an unknown key, `done` without `solution.sh`) stops `run` with exit 2.
+
+### Running
+
+```sh
+lakeija-evals run [--tasks DIR] [--task NAME]... [--arm lakeija|baseline]... \
+    [--repeat N] [--jobs N] [--model NAME] [--out DIR] [--keep]
+```
+
+The model comes from `LAKEIJA_BASE_URL`, `LAKEIJA_MODEL` and `LAKEIJA_API_KEY`, or the home
+config, as for `lakeija run`. Run `lakeija-evals run --help` for the full text.
+
+| Option | Meaning |
+| --- | --- |
+| `--tasks <DIR>` | The tasks directory (default: the crate's `tasks/`) |
+| `--task <NAME>` | Run only this task; repeatable. An unknown name exits 2 |
+| `--arm <ARM>` | `lakeija` or `baseline`; repeatable. Default: both |
+| `--repeat <N>` | Attempts per task and arm (default 3) |
+| `--jobs <N>` | Attempts at a time (default 1) |
+| `--model <NAME>` | The model's name, over the configured one |
+| `--out <DIR>` | The output directory (default `evals-out/<UTC time>`) |
+| `--keep` | Keep each attempt's copy of the project |
+
+One line per finished attempt goes to stderr and the summary to stdout. Exit codes: 0 when every
+attempt ran, passed or not; 1 when an attempt was a harness error (setup, jail, check timeout);
+2 for a usage error, a missing model setting or a malformed task.
+
+```sh
+lakeija-evals report [--out DIR] <DIR>...
+```
+
+`report` rebuilds the summary from the `results.jsonl` of one or more result directories and
+prints it, so runs of different models compare in one table. With `--out` it also writes
+`summary.json` and `summary.md` there.
+
+### The output directory
+
+- `results.jsonl`: one JSON object per attempt, appended as it ends: task, arm, attempt, model,
+  outcome, reason, pass, the check's output, turns, tokens, wall time, command and failure
+  counts, and patch calls, failures and recoveries.
+- `transcripts/<task>.<arm>.<n>.jsonl`: each attempt's transcript, in lakeija's message format.
+- `summary.json` and `summary.md`: pass rates per task, model and arm, mean turns, tokens and
+  wall time, patch failure and recovery rates, not-found commands per attempt, the ten most
+  frequent failures, and the arms, models, repeats and host tools the run was made with.
+
+No endpoint, API key or header is written to any of these files.
+
+### Cost and CI
+
+A real run calls a real model for every attempt: tasks x arms x repeats. That costs money and
+time, so start with `--task` and `--repeat 1`. Real-model runs never happen in CI or in
+`cargo test`; those use scripted models only.
+
+### What the host needs
+
+`bash` and `git` for `setup.sh` and `check.sh`, and whatever a task's scripts call. For the
+baseline arm, also `bwrap` with user namespaces enabled. The summary records the host's
+`bash --version`, whether `python3` and `perl` are on the jail's `PATH`, and `bwrap --version`.
+
 ## Layout
 
 - `crates/lakeija-agent`: the agent loop, the shell, and the model client. A Rust host can embed
   it as a library.
 - `crates/lakeija-cli`: the `lakeija` binary.
 - `crates/lakeija-config`: loads the config files and the environment, and generates the schemas.
-- `crates/lakeija-evals`: a placeholder for evaluations.
+- `crates/lakeija-evals`: the `lakeija-evals` eval harness: see [Evals](#evals).
 
 ## Licence
 
