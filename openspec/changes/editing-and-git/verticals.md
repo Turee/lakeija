@@ -62,10 +62,10 @@ mounts and the guard (`is_protected`).
 
 **Acceptance:**
 
-- [ ] 2.1 A test host command run after `cd src` sees `/work/src` and reads `src/a.txt` through `ShellFiles`
-- [ ] 2.2 Its write of `/work/.git/config` fails with `FileError` kind `ReadOnly`, and the file on disk is unchanged
-- [ ] 2.3 Its write, remove and `create_dir_all` under `/work` change the project on disk
-- [ ] 2.4 `finish` and a host command implementing only `run` work unchanged; no bashkit type is public outside the adapter
+- [x] 2.1 A test host command run after `cd src` sees `/work/src` and reads `src/a.txt` through `ShellFiles`
+- [x] 2.2 Its write of `/work/.git/config` fails with `FileError` kind `ReadOnly`, and the file on disk is unchanged
+- [x] 2.3 Its write, remove and `create_dir_all` under `/work` change the project on disk
+- [x] 2.4 `finish` and a host command implementing only `run` work unchanged; no bashkit type is public outside the adapter
 
 ## 3. apply-patch <a id="v3-apply-patch"></a>
 
