@@ -78,7 +78,7 @@ and `budget`. The prompt mentions `/task/budget`. The CLI passes the two new bud
 - **Specs:** registered-commands: No shadowing (the library-host scenario and `shadowed()`); Calling a command by its name; Where the process runs; Timeout and output of a command; Commands listed for the model. shell: No network and no host processes; Host commands know the working directory. budgets: Running out ends the run (during a command). agent-loop: The system prompt and the brief
 - **Human step:** None
 
-`HostCommand` gains the defaulted `run_in` with the shell's cwd. A registered-command host command
+`HostCommand` gains the defaulted `run_in(ctx: HostContext, args, stdin)`, `HostContext` carrying the shell's cwd (see design: shared with editing-and-git). A registered-command host command
 runs its argv plus the call's arguments as a process in its own group, in the mapped cwd, with
 the `LAKEIJA_*`-free env, stdin from the pipe, a timeout that kills the group (and a drop guard
 that does the same), exit codes 124/127/128+n, output cut to its budget. `ShellOptions` takes
