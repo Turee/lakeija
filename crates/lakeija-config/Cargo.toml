@@ -1,8 +1,18 @@
 [package]
 name = "lakeija-config"
-description = "Configuration for lakeija: model settings from the environment"
+description = "Configuration for lakeija: config files and the environment"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license = "MIT"
 repository.workspace = true
+
+[dependencies]
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_path_to_error.workspace = true
+
+[dev-dependencies]
+jsonschema.workspace = true
+tempfile.workspace = true

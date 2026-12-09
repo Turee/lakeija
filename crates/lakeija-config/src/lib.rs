@@ -1,11 +1,22 @@
-//! Configuration for lakeija.
+//! Configuration for lakeija: the home config, the project's `lakeija.json`
+//! and the environment, merged setting by setting.
 //!
-//! For now the model settings come from environment variables only. The
-//! caller hands the environment in as a map, so this crate never reads (or
-//! sets) the variables of its own process.
+//! The caller hands in the environment as a map and the directories as paths,
+//! so this crate never reads (or sets) the variables of its own process.
 
-use std::collections::HashMap;
+mod error;
+mod file;
+
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::num::{NonZeroU32, NonZeroU64};
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+use std::time::Duration;
+
+pub use crate::error::ConfigError;
+use crate::file::{BudgetKeys, HomeConfig, ProjectConfig};
+pub use crate::file::{home_schema, project_schema};
 
 /// The endpoint's base URL, for example `http://localhost:8080/v1`. Required.
 pub const BASE_URL_VAR: &str = "LAKEIJA_BASE_URL";
@@ -13,6 +24,57 @@ pub const BASE_URL_VAR: &str = "LAKEIJA_BASE_URL";
 pub const MODEL_VAR: &str = "LAKEIJA_MODEL";
 /// The endpoint's API key. Optional.
 pub const API_KEY_VAR: &str = "LAKEIJA_API_KEY";
+/// The turn budget.
+pub const MAX_TURNS_VAR: &str = "LAKEIJA_MAX_TURNS";
+/// The token budget.
+pub const MAX_TOKENS_VAR: &str = "LAKEIJA_MAX_TOKENS";
+/// The wall-time budget of a run, in seconds.
+pub const MAX_WALL_TIME_VAR: &str = "LAKEIJA_MAX_WALL_TIME_SECS";
+/// The timeout of one command, in seconds.
+pub const COMMAND_TIMEOUT_VAR: &str = "LAKEIJA_COMMAND_TIMEOUT_SECS";
+/// The output budget of one command, in bytes.
+pub const OUTPUT_BUDGET_VAR: &str = "LAKEIJA_OUTPUT_BUDGET_BYTES";
+
+/// The project config's file name, in the project directory.
+pub const PROJECT_FILE: &str = "lakeija.json";
+
+/// The directories the home config is looked for in.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Dirs {
+    /// `$XDG_CONFIG_HOME`, if set.
+    pub config_home: Option<PathBuf>,
+    /// `$HOME`, if set.
+    pub home: Option<PathBuf>,
+}
+
+impl Dirs {
+    /// The directories `env` names. An empty variable counts as unset.
+    pub fn from_env(env: &HashMap<String, String>) -> Self {
+        let path = |name| variable(env, name).map(PathBuf::from);
+        Self {
+            config_home: path("XDG_CONFIG_HOME"),
+            home: path("HOME"),
+        }
+    }
+
+    /// Where the home config is, if either directory is known.
+    pub fn home_config(&self) -> Option<PathBuf> {
+        let config_home = self
+            .config_home
+            .clone()
+            .or_else(|| Some(self.home.as_ref()?.join(".config")))?;
+        Some(config_home.join("lakeija").join("config.json"))
+    }
+}
+
+/// Everything a run takes from the files and the environment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    pub model: ModelSettings,
+    pub budgets: Budgets,
+    /// The project's registered commands, by name.
+    pub commands: BTreeMap<String, CommandConfig>,
+}
 
 /// The model to talk to.
 #[derive(Clone, PartialEq, Eq)]
@@ -33,99 +95,166 @@ impl fmt::Debug for ModelSettings {
     }
 }
 
-/// Required variables that are unset or empty.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MissingSettings {
-    pub variables: Vec<&'static str>,
+/// The limits of a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Budgets {
+    pub max_turns: u32,
+    pub max_tokens: u64,
+    pub max_wall_time: Duration,
+    pub command_timeout: Duration,
+    pub output_budget_bytes: usize,
 }
 
-impl fmt::Display for MissingSettings {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "missing model settings: set {}",
-            self.variables.join(" and ")
-        )
+impl Default for Budgets {
+    fn default() -> Self {
+        Self {
+            max_turns: 1000,
+            max_tokens: 20_000_000,
+            max_wall_time: Duration::from_secs(4 * 60 * 60),
+            command_timeout: Duration::from_secs(10 * 60),
+            output_budget_bytes: 30_000,
+        }
     }
 }
 
-impl std::error::Error for MissingSettings {}
+/// A command the project registers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandConfig {
+    /// The program and its first arguments. Never empty.
+    pub argv: Vec<String>,
+    pub description: Option<String>,
+    pub timeout: Option<Duration>,
+    pub output_budget_bytes: Option<usize>,
+}
 
-/// The model named by `env`. An empty variable counts as unset.
-pub fn resolve_model(env: &HashMap<String, String>) -> Result<ModelSettings, MissingSettings> {
-    let get = |name: &str| env.get(name).filter(|value| !value.is_empty()).cloned();
-    match (get(BASE_URL_VAR), get(MODEL_VAR)) {
+/// Load the config of a run on `project_dir`. A missing file counts as empty.
+/// Each setting comes from `env`, else the project config, else the home
+/// config, else its default.
+pub fn load(
+    env: &HashMap<String, String>,
+    dirs: &Dirs,
+    project_dir: &Path,
+) -> Result<Config, ConfigError> {
+    let home_path = dirs.home_config();
+    let home: HomeConfig = match &home_path {
+        Some(path) => file::read(path)?,
+        None => HomeConfig::default(),
+    };
+    let project_path = project_dir.join(PROJECT_FILE);
+    let project: ProjectConfig = file::read(&project_path)?;
+
+    let budgets = budgets(
+        env,
+        project.budgets.unwrap_or_default(),
+        home.budgets.unwrap_or_default(),
+    )?;
+    let commands = file::commands(&project_path, project.commands.unwrap_or_default())?;
+    let model = model(env, home.model.unwrap_or_default(), home_path.as_deref())?;
+    Ok(Config {
+        model,
+        budgets,
+        commands,
+    })
+}
+
+/// The variable `name`. An empty one counts as unset.
+fn variable<'a>(env: &'a HashMap<String, String>, name: &str) -> Option<&'a str> {
+    env.get(name)
+        .map(String::as_str)
+        .filter(|value| !value.is_empty())
+}
+
+fn model(
+    env: &HashMap<String, String>,
+    file: file::ModelKeys,
+    home_path: Option<&Path>,
+) -> Result<ModelSettings, ConfigError> {
+    let get = |name, from_file: Option<String>| {
+        variable(env, name)
+            .map(str::to_owned)
+            .or(from_file.filter(|value| !value.is_empty()))
+    };
+    let base_url = get(BASE_URL_VAR, file.base_url);
+    let model = get(MODEL_VAR, file.model);
+    let api_key = get(API_KEY_VAR, file.api_key);
+    match (base_url, model) {
         (Some(base_url), Some(model)) => Ok(ModelSettings {
             base_url,
             model,
-            api_key: get(API_KEY_VAR),
+            api_key,
         }),
-        (base_url, model) => Err(MissingSettings {
-            variables: [(BASE_URL_VAR, base_url), (MODEL_VAR, model)]
-                .into_iter()
-                .filter(|(_, value)| value.is_none())
-                .map(|(name, _)| name)
-                .collect(),
-        }),
+        (base_url, model) => {
+            let place = match home_path {
+                Some(path) => path.display().to_string(),
+                None => "the home config".into(),
+            };
+            let missing: Vec<String> = [
+                (base_url, BASE_URL_VAR, "model.base_url"),
+                (model, MODEL_VAR, "model.model"),
+            ]
+            .into_iter()
+            .filter(|(value, ..)| value.is_none())
+            .map(|(_, variable, key)| format!("{variable} or {key} in {place}"))
+            .collect();
+            Err(ConfigError::new(format!(
+                "missing model settings: set {}",
+                missing.join(", and ")
+            )))
+        }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+fn budgets(
+    env: &HashMap<String, String>,
+    project: BudgetKeys,
+    home: BudgetKeys,
+) -> Result<Budgets, ConfigError> {
+    let default = Budgets::default();
+    let turns: Option<NonZeroU32> = number(env, MAX_TURNS_VAR)?;
+    let tokens: Option<NonZeroU64> = number(env, MAX_TOKENS_VAR)?;
+    let wall_time: Option<NonZeroU64> = number(env, MAX_WALL_TIME_VAR)?;
+    let timeout: Option<NonZeroU64> = number(env, COMMAND_TIMEOUT_VAR)?;
+    let output: Option<NonZeroU64> = number(env, OUTPUT_BUDGET_VAR)?;
 
-    fn env(variables: &[(&str, &str)]) -> HashMap<String, String> {
-        variables
-            .iter()
-            .map(|(name, value)| (name.to_string(), value.to_string()))
-            .collect()
-    }
+    Ok(Budgets {
+        max_turns: turns
+            .or(project.max_turns)
+            .or(home.max_turns)
+            .map_or(default.max_turns, NonZeroU32::get),
+        max_tokens: tokens
+            .or(project.max_tokens)
+            .or(home.max_tokens)
+            .map_or(default.max_tokens, NonZeroU64::get),
+        max_wall_time: wall_time
+            .or(project.max_wall_time_secs)
+            .or(home.max_wall_time_secs)
+            .map_or(default.max_wall_time, seconds),
+        command_timeout: timeout
+            .or(project.command_timeout_secs)
+            .or(home.command_timeout_secs)
+            .map_or(default.command_timeout, seconds),
+        output_budget_bytes: output
+            .or(project.output_budget_bytes)
+            .or(home.output_budget_bytes)
+            .map_or(default.output_budget_bytes, bytes),
+    })
+}
 
-    #[test]
-    fn all_set() {
-        let settings = resolve_model(&env(&[
-            ("LAKEIJA_BASE_URL", "http://localhost:8080/v1"),
-            ("LAKEIJA_MODEL", "some-model"),
-            ("LAKEIJA_API_KEY", "secret"),
-        ]))
-        .unwrap();
+/// The positive integer in the variable `name`, if it is set.
+fn number<T: FromStr>(env: &HashMap<String, String>, name: &str) -> Result<Option<T>, ConfigError> {
+    variable(env, name)
+        .map(|value| {
+            value
+                .parse()
+                .map_err(|_| ConfigError::new("must be a positive integer").in_source(name))
+        })
+        .transpose()
+}
 
-        assert_eq!(settings.base_url, "http://localhost:8080/v1");
-        assert_eq!(settings.model, "some-model");
-        assert_eq!(settings.api_key.as_deref(), Some("secret"));
-        assert!(!format!("{settings:?}").contains("secret"));
-    }
+fn seconds(value: NonZeroU64) -> Duration {
+    Duration::from_secs(value.get())
+}
 
-    #[test]
-    fn no_key() {
-        let mut variables = env(&[
-            ("LAKEIJA_BASE_URL", "http://localhost:8080/v1"),
-            ("LAKEIJA_MODEL", "some-model"),
-        ]);
-        assert_eq!(resolve_model(&variables).unwrap().api_key, None);
-
-        variables.insert("LAKEIJA_API_KEY".into(), String::new());
-        assert_eq!(resolve_model(&variables).unwrap().api_key, None);
-    }
-
-    #[test]
-    fn missing_settings_names_every_missing_variable() {
-        type Case<'a> = (&'a [(&'a str, &'a str)], &'a [&'a str]);
-        let cases: [Case; 4] = [
-            (&[], &["LAKEIJA_BASE_URL", "LAKEIJA_MODEL"]),
-            (&[("LAKEIJA_MODEL", "m")], &["LAKEIJA_BASE_URL"]),
-            (&[("LAKEIJA_BASE_URL", "u")], &["LAKEIJA_MODEL"]),
-            (
-                &[("LAKEIJA_BASE_URL", ""), ("LAKEIJA_MODEL", "")],
-                &["LAKEIJA_BASE_URL", "LAKEIJA_MODEL"],
-            ),
-        ];
-        for (variables, missing) in cases {
-            let error = resolve_model(&env(variables)).unwrap_err();
-            assert_eq!(error.variables, missing);
-            for name in missing {
-                assert!(error.to_string().contains(name), "{error}");
-            }
-        }
-    }
+fn bytes(value: NonZeroU64) -> usize {
+    usize::try_from(value.get()).unwrap_or(usize::MAX)
 }

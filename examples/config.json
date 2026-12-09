@@ -1,0 +1,9 @@
+{
+  "$schema": "https://raw.githubusercontent.com/Turee/lakeija/main/schemas/config.schema.json",
+  "model": {
+    "base_url": "http://localhost:8080/v1",
+    "model": "example-model",
+    "api_key": "example-key"
+  },
+  "budgets": { "max_wall_time_secs": 7200 }
+}
