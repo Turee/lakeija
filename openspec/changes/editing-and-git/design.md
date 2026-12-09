@@ -1,7 +1,17 @@
 ## Approval
 
-- **Plan approval:** Pending
-- **Reviewed commit:**
+- **Plan approval:** Partly approved by the project orchestrator of lakeija in the operator's
+  place, 2026-12-10: "verticals 1 to 4 (.git guard at any depth, host context, apply-patch,
+  apply-patch in the run, prompt and README) are APPROVED, start them now without waiting for
+  the git answer. Verticals 5 and 6 (git) stay held for the operator." Open question 3
+  (`apply_patch` as a second name) is approved. Open questions 1 and 2 (git confinement and
+  the escape acceptance) wait for the operator.
+- **Reviewed commit:** 2d77f68
+- **Shared with the config change:** `HostCommand::run_in(&self, ctx: HostContext<'_>, args,
+  stdin) -> HostCommandOutput`, with a default body that calls `run`. `HostContext { cwd: &str,
+  files: &dyn ShellFiles }`. config adopted it in its commit 3637fd9. Whichever change merges
+  first brings `HostContext` in, and the other rebases. When rebasing over config, add
+  `apply_patch` to its reserved names (`lakeija_agent::shadowed`, list 1).
 
 <!-- Never infer approval from this file existing. After a change to behaviour, scope,
      acceptance, blockers or a tier, append a new approval below the old one. In this project the
