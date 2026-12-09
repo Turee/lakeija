@@ -82,14 +82,14 @@ and `budget`. The prompt mentions `/task/budget`. The CLI passes the two new bud
 runs its argv plus the call's arguments as a process in its own group, in the mapped cwd, with
 the `LAKEIJA_*`-free env, stdin from the pipe, a timeout that kills the group (and a drop guard
 that does the same), exit codes 124/127/128+n, output cut to its budget. `ShellOptions` takes
-`commands`; `lakeija_agent::shadowed(name)` answers from the four lists and bashkit's own names;
+`commands`; `lakeija_agent::shadowed(name)` answers from lakeija's own names, bash reserved words, bash builtins and bashkit's own names;
 `run` refuses a shadowing command before the first request. The prompt lists the commands.
 
 **Acceptance:**
 
 - [ ] 3.1 Every scenario of the `registered-commands` spec except those needing `lakeija.json` has a passing test against the real shell
 - [ ] 3.2 After a timeout, and after the wall-time budget ends a run during a command, no process the command started is alive (checked by pid)
-- [ ] 3.3 `shadowed()` names the right list for `finish`, `apply-patch`, `git`, `if`, `cd`, `grep`, `make`, and returns none for `tests`
+- [ ] 3.3 `shadowed()` names the right list for `finish`, `apply-patch`, `git`, `if`, `cd`, `grep`, `make`, and returns none for `tests` and `cc`
 - [ ] 3.4 The whole-loop test: the scripted model calls a registered command by name and gets the real process's output, then finishes `done`
 - [ ] 3.5 `finish` and every skeleton test work unchanged; no bashkit type outside the adapter
 - [ ] 3.6 The checks pass
@@ -110,7 +110,7 @@ timeout budget, naming both keys; `lakeija run` passes the commands into the run
 **Acceptance:**
 
 - [ ] 4.1 The CLI test where `lakeija.json` registers a command the endpoint calls by name, and the endpoint's next request holds the process's output
-- [ ] 4.2 The CLI test where `lakeija.json` registers `ls` exits 3 with no request sent and stderr naming `lakeija.json`, `commands.ls` and the collision; config tests cover `cd`, `make` and `finish`
+- [ ] 4.2 The CLI test where `lakeija.json` registers `ls` exits 3 with no request sent and stderr naming `lakeija.json`, `commands.ls` and the collision; config tests cover `cd`, `make` and `finish`, and accept `cc`
 - [ ] 4.3 An over-long `timeout_secs` fails loading, naming `commands.<name>.timeout_secs` and the command timeout budget
 - [ ] 4.4 The checks pass
 

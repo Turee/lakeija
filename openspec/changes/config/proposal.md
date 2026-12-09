@@ -28,7 +28,7 @@ commands, and budgets a user can set.
   the pipe when there is one, output captured and cut to the command's budget, the process
   group killed on timeout (exit 124).
 - **No shadowing.** The loader rejects a registered name that is a bash keyword or builtin, a
-  command the bashkit shell provides, a POSIX standard utility, or one of lakeija's own commands
+  command the bashkit shell provides, or one of lakeija's own commands
   (`finish`; `apply-patch` and `git` reserved for the next change), naming the collision. The
   agent library checks again at the start of a run, for hosts that build settings themselves.
 - **Discovery.** When a project registers commands, the system prompt lists each with its
