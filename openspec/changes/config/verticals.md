@@ -37,12 +37,12 @@ the JSON `error` result.
 
 **Acceptance:**
 
-- [ ] 1.1 Every scenario of the `config` spec has a passing test, including one precedence test per level (env over project, project over home, home over default) and the model-per-setting case
-- [ ] 1.2 `lakeija.json` with a `model` key fails naming the file and the key; the API key appears in no error or `Debug` output
-- [ ] 1.3 The checked-in schemas equal the generated ones, and `examples/config.json` and `examples/lakeija.json` validate against them and load
-- [ ] 1.4 The `cli` scenarios "Not configured", "Budget from the project file" and "Printing a schema" pass, plus a run whose model comes from a home config under a temp `XDG_CONFIG_HOME`
-- [ ] 1.5 `LAKEIJA_BASE_URL`, `LAKEIJA_MODEL` and `LAKEIJA_API_KEY` still work alone; the skeleton's CLI tests still pass
-- [ ] 1.6 The checks pass
+- [x] 1.1 Every scenario of the `config` spec has a passing test, including one precedence test per level (env over project, project over home, home over default) and the model-per-setting case
+- [x] 1.2 `lakeija.json` with a `model` key fails naming the file and the key; the API key appears in no error or `Debug` output
+- [x] 1.3 The checked-in schemas equal the generated ones, and `examples/config.json` and `examples/lakeija.json` validate against them and load
+- [x] 1.4 The `cli` scenarios "Not configured", "Budget from the project file" and "Printing a schema" pass, plus a run whose model comes from a home config under a temp `XDG_CONFIG_HOME`
+- [x] 1.5 `LAKEIJA_BASE_URL`, `LAKEIJA_MODEL` and `LAKEIJA_API_KEY` still work alone; the skeleton's CLI tests still pass
+- [x] 1.6 The checks pass
 
 ## 2. Token and wall-time budgets, /task/budget <a id="v2-token-and-wall-time-budgets-task-budget"></a>
 
