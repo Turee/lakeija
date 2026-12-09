@@ -16,9 +16,9 @@
 
 ## Totals
 
-| model | arm | pass rate | mean turns | mean tokens | mean wall time | patch calls | patch failures | patch recoveries | not found per attempt | harness errors |
-|---|---|---|---|---|---|---|---|---|---|---|
-| small | lakeija | 75% (3/4) | 4.0 | 1200 | 2.5s | 3 | 1 (33%) | 1 (100%) | 0.50 | 0 |
+| model | arm | pass rate | mean turns | mean tokens | mean wall time | patch calls | patch failures | patch recoveries | fuzzy hunks | not found per attempt | harness errors |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| small | lakeija | 75% (3/4) | 4.0 | 1200 | 2.5s | 3 | 1 (33%) | 1 (100%) | 0 | 0.50 | 0 |
 
 ## Most frequent failures
 

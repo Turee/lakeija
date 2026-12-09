@@ -98,6 +98,90 @@ async fn a_patch_through_the_other_name_is_recorded_too() {
     );
 }
 
+const DIFF: &str =
+    "git apply <<'EOF'\n--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-todo\n+done\n\nEOF";
+
+fn via(record: &Record) -> Vec<(&str, &str, i32)> {
+    record
+        .patches
+        .iter()
+        .map(|p| (p.format.as_str(), p.via.as_str(), p.exit_code))
+        .collect()
+}
+
+#[tokio::test]
+async fn formats_and_names_are_told_apart() {
+    let out = tempfile::tempdir().unwrap();
+    let scripts = Scripts::new("small", |_, _, _| {
+        vec![bash(BAD), bash(DIFF), bash("finish done ok")]
+    });
+    let records = run(plan(&["a-task"], 1), &scripts, out.path()).await;
+    let record = &records[0];
+    assert_eq!(
+        (
+            record.patch_calls,
+            record.patch_failures,
+            record.patch_recoveries
+        ),
+        (2, 1, 1),
+        "{record:?}"
+    );
+    assert_eq!(
+        via(record),
+        [("envelope", "apply-patch", 1), ("git-diff", "git apply", 0)]
+    );
+    let envelope = &record.patch_formats["envelope"];
+    assert_eq!((envelope.calls, envelope.failures), (1, 1));
+    let git = &record.patch_formats["git-diff"];
+    assert_eq!((git.calls, git.failures), (1, 0));
+    let line = std::fs::read_to_string(out.path().join("results.jsonl")).unwrap();
+    let json: Value = serde_json::from_str(line.trim()).unwrap();
+    assert_eq!(json["patch_formats"]["envelope"]["failures"], 1);
+}
+
+#[tokio::test]
+async fn git_apply_in_the_baseline_arm_is_recorded_through_the_bridge() {
+    let out = tempfile::tempdir().unwrap();
+    let scripts = Scripts::new("small", |_, _, _| vec![bash(DIFF), bash("finish done ok")]);
+    let mut plan = plan(&["a-task"], 1);
+    plan.arms = vec![Arm::Baseline];
+    let records = run(plan, &scripts, out.path()).await;
+    let record = &records[0];
+    assert_eq!(record.patch_calls, 1, "{record:?}");
+    assert_eq!(via(record), [("git-diff", "git apply", 0)]);
+}
+
+/// A diff against `f.txt` with one context line that is not in the file.
+const OFF: &str = "--- a/f.txt\n+++ b/f.txt\n@@ -1,4 +1,4 @@\n a\n invented\n-b\n+B\n c\n";
+
+#[tokio::test]
+async fn fuzzy_hunks_are_counted_for_both_commands() {
+    let out = tempfile::tempdir().unwrap();
+    let scripts = Scripts::new("small", |_, _, _| {
+        vec![
+            bash("printf 'a\\nb\\nc\\n' > f.txt"),
+            bash(&format!("apply-patch <<'EOF'\n{OFF}EOF")),
+            bash("printf 'a\\nb\\nc\\n' > f.txt"),
+            bash(&format!("git apply <<'EOF'\n{OFF}EOF")),
+            bash("finish done ok"),
+        ]
+    });
+    let records = run(plan(&["a-task"], 1), &scripts, out.path()).await;
+    let record = &records[0];
+    assert_eq!(record.patch_calls, 2, "{record:?}");
+    assert_eq!(record.patch_failures, 0, "{record:?}");
+    assert_eq!(record.patch_fuzzy, 2, "{record:?}");
+    assert_eq!(
+        record
+            .patches
+            .iter()
+            .map(|p| (p.via.as_str(), p.fuzzy))
+            .collect::<Vec<_>>(),
+        [("apply-patch", 1), ("git apply", 1)]
+    );
+    assert_eq!(record.patch_formats["git-diff"].fuzzy, 2);
+}
+
 #[tokio::test]
 async fn the_run_writes_its_summary_without_the_key_or_the_endpoint() {
     let out = tempfile::tempdir().unwrap();

@@ -7,6 +7,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::attempt::{Arm, Record};
+use crate::measure::FormatStats;
 
 /// How many failures per (model, arm) the summary lists.
 const TOP_FAILURES: usize = 10;
@@ -139,11 +140,25 @@ pub struct Total {
     pub patch_calls: u32,
     pub patch_failures: u32,
     pub patch_recoveries: u32,
+    pub patch_fuzzy: u32,
+    /// The same, per patch format name.
+    pub patch_formats: BTreeMap<String, FormatTotal>,
     /// Failures over calls, `None` without calls.
     pub patch_failure_rate: Option<f64>,
     /// Recoveries over failures, `None` without failures.
     pub patch_recovery_rate: Option<f64>,
     pub not_found_per_attempt: f64,
+}
+
+/// The patch numbers of one format in one column.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FormatTotal {
+    pub calls: u32,
+    pub failures: u32,
+    pub recoveries: u32,
+    pub fuzzy: u32,
+    pub failure_rate: Option<f64>,
+    pub recovery_rate: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,6 +268,31 @@ impl Summary {
             let patch_calls: u32 = mine.iter().map(|r| r.patch_calls).sum();
             let patch_failures: u32 = mine.iter().map(|r| r.patch_failures).sum();
             let patch_recoveries: u32 = mine.iter().map(|r| r.patch_recoveries).sum();
+            let patch_fuzzy: u32 = mine.iter().map(|r| r.patch_fuzzy).sum();
+            let mut sums: BTreeMap<String, FormatStats> = BTreeMap::new();
+            for (name, one) in mine.iter().flat_map(|r| &r.patch_formats) {
+                let sum = sums.entry(name.clone()).or_default();
+                sum.calls += one.calls;
+                sum.failures += one.failures;
+                sum.recoveries += one.recoveries;
+                sum.fuzzy += one.fuzzy;
+            }
+            let patch_formats = sums
+                .into_iter()
+                .map(|(name, f)| {
+                    let total = FormatTotal {
+                        calls: f.calls,
+                        failures: f.failures,
+                        recoveries: f.recoveries,
+                        fuzzy: f.fuzzy,
+                        failure_rate: (f.calls > 0)
+                            .then(|| f64::from(f.failures) / f64::from(f.calls)),
+                        recovery_rate: (f.failures > 0)
+                            .then(|| f64::from(f.recoveries) / f64::from(f.failures)),
+                    };
+                    (name, total)
+                })
+                .collect();
             let passes = mine.iter().filter(|r| r.pass).count() as u32;
             totals.push(Total {
                 model: column.model.clone(),
@@ -270,6 +310,8 @@ impl Summary {
                 patch_calls,
                 patch_failures,
                 patch_recoveries,
+                patch_fuzzy,
+                patch_formats,
                 patch_failure_rate: (patch_calls > 0)
                     .then(|| f64::from(patch_failures) / f64::from(patch_calls)),
                 patch_recovery_rate: (patch_failures > 0)
@@ -386,13 +428,13 @@ impl Summary {
         md.push_str(
             "\n## Totals\n\n\
              | model | arm | pass rate | mean turns | mean tokens | mean wall time | \
-             patch calls | patch failures | patch recoveries | not found per attempt | \
-             harness errors |\n|---|---|---|---|---|---|---|---|---|---|---|\n",
+             patch calls | patch failures | patch recoveries | fuzzy hunks | not found per attempt | \
+             harness errors |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n",
         );
         for t in &self.totals {
             let _ = writeln!(
                 md,
-                "| {} | {} | {} ({}/{}) | {:.1} | {:.0} | {:.1}s | {} | {} | {} | {:.2} | {} |",
+                "| {} | {} | {} ({}/{}) | {:.1} | {:.0} | {:.1}s | {} | {} | {} | {} | {:.2} | {} |",
                 cell(&t.model),
                 t.arm,
                 percent(Some(t.pass_rate)),
@@ -404,9 +446,33 @@ impl Summary {
                 t.patch_calls,
                 rate_of(t.patch_failures, t.patch_failure_rate),
                 rate_of(t.patch_recoveries, t.patch_recovery_rate),
+                t.patch_fuzzy,
                 t.not_found_per_attempt,
                 t.harness_errors,
             );
+        }
+
+        if self.totals.iter().any(|t| !t.patch_formats.is_empty()) {
+            md.push_str(
+                "\n## Patch calls per format\n\n\
+                 | model | arm | format | calls | failures | recoveries | fuzzy hunks |\n\
+                 |---|---|---|---|---|---|---|\n",
+            );
+            for t in &self.totals {
+                for (name, f) in &t.patch_formats {
+                    let _ = writeln!(
+                        md,
+                        "| {} | {} | {} | {} | {} | {} | {} |",
+                        cell(&t.model),
+                        t.arm,
+                        cell(name),
+                        f.calls,
+                        rate_of(f.failures, f.failure_rate),
+                        rate_of(f.recoveries, f.recovery_rate),
+                        f.fuzzy,
+                    );
+                }
+            }
         }
 
         md.push_str("\n## Most frequent failures\n");
@@ -503,6 +569,9 @@ mod tests {
             patch_failures: 0,
             patch_recoveries: 0,
             patch_failure_lines: Vec::new(),
+            patch_fuzzy: 0,
+            patch_formats: BTreeMap::new(),
+            patches: Vec::new(),
             kept: None,
         }
     }
@@ -565,6 +634,40 @@ mod tests {
     }
 
     #[test]
+    fn patch_numbers_are_split_per_format() {
+        let mut r = record("t", "m", Arm::Lakeija, 1, true);
+        let stats = |calls, failures, recoveries, fuzzy| FormatStats {
+            calls,
+            failures,
+            recoveries,
+            fuzzy,
+        };
+        r.patch_calls = 5;
+        r.patch_fuzzy = 1;
+        r.patch_formats.insert("git-diff".into(), stats(3, 1, 0, 1));
+        r.patch_formats.insert("envelope".into(), stats(2, 2, 1, 0));
+        let summary = Summary::build(&[r], host());
+        let formats = &summary.totals[0].patch_formats;
+        assert_eq!(
+            formats["git-diff"]
+                .failure_rate
+                .map(|x| (x * 100.0).round()),
+            Some(33.0)
+        );
+        assert_eq!(formats["envelope"].failure_rate, Some(1.0));
+        assert_eq!(formats["envelope"].recovery_rate, Some(0.5));
+        let md = summary.to_markdown();
+        assert!(
+            md.contains("| m | lakeija | git-diff | 3 | 1 (33%) | 0 (0%) | 1 |"),
+            "{md}"
+        );
+        assert!(
+            md.contains("| m | lakeija | envelope | 2 | 2 (100%) | 1 (50%) | 0 |"),
+            "{md}"
+        );
+    }
+
+    #[test]
     fn rates_have_no_division_by_zero() {
         let summary = Summary::build(&[record("t", "m", Arm::Lakeija, 1, true)], host());
         let total = &summary.totals[0];
@@ -572,7 +675,7 @@ mod tests {
             (total.patch_failure_rate, total.patch_recovery_rate),
             (None, None)
         );
-        assert!(summary.to_markdown().contains("| 0 | 0 | 0 |"));
+        assert!(summary.to_markdown().contains("| 0 | 0 | 0 | 0 |"));
     }
 
     #[test]
