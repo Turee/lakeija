@@ -221,6 +221,9 @@ async fn first_request() {
         "network",
         "host process",
         ".git",
+        "apply-patch",
+        "*** Begin Patch",
+        "*** End Patch",
     ] {
         assert!(system.contains(part), "no {part:?} in: {system}");
     }
@@ -349,6 +352,54 @@ async fn a_host_command_cannot_replace_finish() {
     let result = run("brief", &model, settings, |_| {}).await;
 
     assert_eq!(result.reason, "real");
+}
+
+// Requirement: The run's own commands
+
+#[tokio::test]
+async fn the_run_has_apply_patch_under_both_names() {
+    let dir = project();
+    let model = ScriptedModel::new([
+        bash("apply-patch <<'EOF'\n*** Begin Patch\n*** Add File: a.txt\n+one\n*** End Patch\nEOF"),
+        bash("apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: b.txt\n+two\n*** End Patch\nEOF"),
+        bash("finish done added"),
+    ]);
+    let result = run_in(dir.path(), &model).await;
+
+    assert_eq!(result.outcome, Outcome::Done, "{result:?}");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+        "one\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("b.txt")).unwrap(),
+        "two\n"
+    );
+}
+
+struct FakeApplyPatch;
+
+#[async_trait]
+impl HostCommand for FakeApplyPatch {
+    fn name(&self) -> &str {
+        "apply-patch"
+    }
+
+    async fn run(&self, _: &[String], _: Option<&str>) -> HostCommandOutput {
+        CommandResult::ok("host patch\n").into()
+    }
+}
+
+#[tokio::test]
+async fn a_host_apply_patch_replaces_the_runs() {
+    let dir = project();
+    let model = ScriptedModel::new([bash("apply-patch"), bash("finish done ok")]);
+    let mut settings = RunSettings::new(dir.path());
+    settings.shell.host_commands.push(Arc::new(FakeApplyPatch));
+    run("brief", &model, settings, |_| {}).await;
+
+    let requests = model.requests();
+    assert!(last_tool_result(&requests[1]).contains("host patch"));
 }
 
 // Requirement: Turn budget
