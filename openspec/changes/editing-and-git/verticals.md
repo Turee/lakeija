@@ -86,13 +86,13 @@ missing patch print the format.
 
 **Acceptance:**
 
-- [ ] 3.1 Add, update (with an `@@` anchor and context), delete, and move with update each work through the shell with a heredoc, and stdout lists `A`/`M`/`D` per file
-- [ ] 3.2 A patch whose third file's hunk does not match exits 1 and leaves every file byte-for-byte untouched, with no added file left; stderr names the file, `hunk n of m`, the expected lines and "nothing was changed"
-- [ ] 3.3 A patch reaching `.git/...`, `vendor/x/.git/...`, `../outside.txt` or `/tmp/x` exits 1, names the path, and writes nothing on the host or in the VFS
-- [ ] 3.4 A patch whose write is refused late (a symlink into `.git`) rolls back the files it already wrote
-- [ ] 3.5 Whitespace-tolerant matching, a missing `*** End Patch`, an empty hunk line, CRLF files and the final newline behave as specified (unit tests)
-- [ ] 3.6 A unified diff exits 2 and points at `patch`; bashkit's `patch -p1` still applies a unified diff
-- [ ] 3.7 Paths resolve against the working directory (`cd src` and then Add `x.txt` creates `src/x.txt`), and `apply_patch "$P"` works with the patch as an argument
+- [x] 3.1 Add, update (with an `@@` anchor and context), delete, and move with update each work through the shell with a heredoc, and stdout lists `A`/`M`/`D` per file
+- [x] 3.2 A patch whose third file's hunk does not match exits 1 and leaves every file byte-for-byte untouched, with no added file left; stderr names the file, `hunk n of m`, the expected lines and "nothing was changed"
+- [x] 3.3 A patch reaching `.git/...`, `vendor/x/.git/...`, `../outside.txt` or `/tmp/x` exits 1, names the path, and writes nothing on the host or in the VFS
+- [x] 3.4 A patch whose write is refused late (a symlink into `.git`) rolls back the files it already wrote
+- [x] 3.5 Whitespace-tolerant matching, a missing `*** End Patch`, an empty hunk line, CRLF files and the final newline behave as specified (unit tests)
+- [x] 3.6 A unified diff exits 2 and points at `patch`; bashkit's `patch -p1` still applies a unified diff
+- [x] 3.7 Paths resolve against the working directory (`cd src` and then Add `x.txt` creates `src/x.txt`), and `apply_patch "$P"` works with the patch as an argument
 
 ## 4. apply-patch in the run, prompt and README <a id="v4-apply-patch-in-the-run-prompt-and-readme"></a>
 
