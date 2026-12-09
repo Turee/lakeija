@@ -97,11 +97,11 @@ report <dir>... [--out <dir>]` rebuilds the summary from results files.
 
 **Acceptance:**
 
-- [ ] 3.1 Every scenario of What an attempt measures, Patch failures and recoveries, The summary, The summary says what it was made with, and lakeija-evals report has a passing test
-- [ ] 3.2 A patch whose `Update File` path is relative, run from `/work/src`, and a later good patch on the same file named from `/work`, count as one recovery
-- [ ] 3.3 `report` over a `results.jsonl` with a torn last line summarises the complete lines and says one line was skipped
-- [ ] 3.4 `summary.md` of a two-task, one-model run is pinned by a snapshot test, including its "made with" header (arms, model, repeats, host tools)
-- [ ] 3.5 A `run_suite` with a fake key and a fake base URL leaves neither in `summary.json` or `summary.md`
+- [x] 3.1 Every scenario of What an attempt measures, Patch failures and recoveries, The summary, The summary says what it was made with, and lakeija-evals report has a passing test
+- [x] 3.2 A patch whose `Update File` path is relative, run from `/work/src`, and a later good patch on the same file named from `/work`, count as one recovery
+- [x] 3.3 `report` over a `results.jsonl` with a torn last line summarises the complete lines and says one line was skipped
+- [x] 3.4 `summary.md` of a two-task, one-model run is pinned by a snapshot test, including its "made with" header (arms, model, repeats, host tools)
+- [x] 3.5 A `run_suite` with a fake key and a fake base URL leaves neither in `summary.json` or `summary.md`
 
 ## 4. Baseline arm: jailed bash and the bridge <a id="v4-baseline-arm-jailed-bash-and-the-bridge"></a>
 
