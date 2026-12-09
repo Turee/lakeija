@@ -138,7 +138,7 @@ registered build and test commands still run project code the model can edit. Th
 
 **Acceptance:**
 
-- [ ] 5.1 The README covers every item above and states nothing the CLI does not do
-- [ ] 5.2 A test fails if the README stops holding either example file verbatim
-- [ ] 5.3 The sandboxing examples are generic, labelled as examples, and copy nothing from elsewhere
-- [ ] 5.4 The checks pass
+- [x] 5.1 The README covers every item above and states nothing the CLI does not do
+- [x] 5.2 A test fails if the README stops holding either example file verbatim
+- [x] 5.3 The sandboxing examples are generic, labelled as examples, and copy nothing from elsewhere
+- [x] 5.4 The checks pass
