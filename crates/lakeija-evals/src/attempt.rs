@@ -12,6 +12,7 @@ use lakeija_agent::{Outcome, RegisteredCommand, RunSettings, shadowed};
 use lakeija_config::Dirs;
 use serde::{Deserialize, Serialize};
 
+use crate::measure::{CommandFailure, PatchLog, RecordingPatch, command_stats};
 use crate::task::{Expect, Task};
 
 /// The shell an attempt works through.
@@ -114,6 +115,29 @@ pub struct Record {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub wall_time_secs: f64,
+    /// `bash` calls, from the transcript.
+    #[serde(default)]
+    pub commands: u32,
+    /// The calls that exited non-zero.
+    #[serde(default)]
+    pub failed_commands: u32,
+    /// The calls that answered exit 127 or "not found".
+    #[serde(default)]
+    pub not_found: u32,
+    /// Each failed call: its first word and the first line of its stderr.
+    #[serde(default)]
+    pub failures: Vec<CommandFailure>,
+    /// Calls of `apply-patch` or `apply_patch`.
+    #[serde(default)]
+    pub patch_calls: u32,
+    #[serde(default)]
+    pub patch_failures: u32,
+    /// Failed patch calls followed by a success on a file they named.
+    #[serde(default)]
+    pub patch_recoveries: u32,
+    /// The first stderr line of each failed patch call.
+    #[serde(default)]
+    pub patch_failure_lines: Vec<String>,
     /// The attempt's copy, when it was kept. Not part of the JSON.
     #[serde(skip)]
     pub kept: Option<PathBuf>,
@@ -265,6 +289,14 @@ pub(crate) async fn attempt(
         input_tokens: 0,
         output_tokens: 0,
         wall_time_secs: 0.0,
+        commands: 0,
+        failed_commands: 0,
+        not_found: 0,
+        failures: Vec::new(),
+        patch_calls: 0,
+        patch_failures: 0,
+        patch_recoveries: 0,
+        patch_failure_lines: Vec::new(),
         kept: None,
     };
     let mut transcript = Vec::new();
@@ -382,6 +414,12 @@ async fn work_in(
         })
         .collect();
 
+    let patches = PatchLog::new();
+    settings.shell.host_commands = vec![
+        Arc::new(RecordingPatch::new("apply-patch", patches.clone())),
+        Arc::new(RecordingPatch::new("apply_patch", patches.clone())),
+    ];
+
     let client = models.client(&task.name, arm, number);
     let started = Instant::now();
     let result = lakeija_agent::run(&brief, &*client, settings, |_| {}).await;
@@ -392,6 +430,16 @@ async fn work_in(
     record.reason = result.reason.clone();
     record.outcome = outcome_name(result.outcome).into();
     *transcript = result.transcript;
+    let commands = command_stats(transcript);
+    record.commands = commands.commands;
+    record.failed_commands = commands.failed;
+    record.not_found = commands.not_found;
+    record.failures = commands.failures;
+    let patch = patches.stats();
+    record.patch_calls = patch.calls;
+    record.patch_failures = patch.failures;
+    record.patch_recoveries = patch.recoveries;
+    record.patch_failure_lines = patch.failure_lines;
 
     let out = run_script(
         &task.check(),

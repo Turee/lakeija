@@ -13,6 +13,7 @@ use lakeija_config::{Dirs, ModelSettings};
 
 use crate::attempt::{Arm, ModelSource, Plan};
 use crate::suite::run_suite;
+use crate::summary::{HostTools, Summary, read_results, write_summary};
 use crate::task::load_tasks;
 
 /// Run coding tasks against a model and report how it did.
@@ -35,6 +36,22 @@ enum Command {
     /// harness error, 2 a usage error, a missing model setting or a malformed
     /// task.
     Run(RunArgs),
+    /// Rebuild the summary from the results of one or more runs.
+    ///
+    /// Reads `results.jsonl` in each directory and prints the summary, so that
+    /// runs of different models compare in one table. `--out` also writes
+    /// `summary.json` and `summary.md` there.
+    Report(ReportArgs),
+}
+
+#[derive(Args)]
+struct ReportArgs {
+    /// Result directories, each holding a `results.jsonl`.
+    #[arg(required = true, value_name = "DIR")]
+    dirs: Vec<PathBuf>,
+    /// Write the summary files to this directory.
+    #[arg(long, value_name = "DIR")]
+    out: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -85,7 +102,7 @@ pub async fn run_cli(
     let parsed = Cli::try_parse_from(
         std::iter::once("lakeija-evals".to_owned()).chain(args.iter().cloned()),
     );
-    let Command::Run(args) = match parsed {
+    let command = match parsed {
         Ok(cli) => cli.command,
         Err(error) => {
             let code = match error.kind() {
@@ -100,6 +117,10 @@ pub async fn run_cli(
             };
             return code;
         }
+    };
+    let args = match command {
+        Command::Run(args) => args,
+        Command::Report(args) => return report(&args, out, err),
     };
     let mut fail = |message: String| {
         let _ = writeln!(err, "lakeija-evals: {message}");
@@ -201,10 +222,57 @@ pub async fn run_cli(
         records.len(),
         out_dir.display()
     );
+    if let Ok(summary) = std::fs::read_to_string(out_dir.join("summary.md")) {
+        let _ = write!(out, "\n{summary}");
+    }
     for record in records.iter().filter(|record| record.is_harness_error()) {
         let _ = writeln!(err, "lakeija-evals: {}", record.reason);
     }
     u8::from(broken > 0)
+}
+
+/// `lakeija-evals report`: merge the results of several runs into one summary.
+fn report(args: &ReportArgs, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    let mut records = Vec::new();
+    let mut skipped = 0;
+    for dir in &args.dirs {
+        let path = dir.join("results.jsonl");
+        match read_results(&path) {
+            Ok((mut more, torn)) => {
+                records.append(&mut more);
+                skipped += torn;
+            }
+            Err(error) => {
+                let _ = writeln!(
+                    err,
+                    "lakeija-evals: cannot read {}: {error}",
+                    path.display()
+                );
+                return 2;
+            }
+        }
+    }
+    if skipped > 0 {
+        let _ = writeln!(
+            err,
+            "lakeija-evals: skipped {skipped} unreadable line{} of results.jsonl",
+            if skipped == 1 { "" } else { "s" }
+        );
+    }
+    let mut summary = Summary::build(&records, HostTools::detect());
+    summary.skipped_lines = skipped;
+    if let Some(dir) = &args.out
+        && let Err(error) = write_summary(dir, &summary)
+    {
+        let _ = writeln!(
+            err,
+            "lakeija-evals: cannot write {}: {error}",
+            dir.display()
+        );
+        return 1;
+    }
+    let _ = write!(out, "{}", summary.to_markdown());
+    0
 }
 
 /// The current UTC time as `YYYYMMDDTHHMMSSZ`.

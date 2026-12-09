@@ -9,7 +9,9 @@
 
 pub mod attempt;
 pub mod cli;
+pub mod measure;
 pub mod suite;
+pub mod summary;
 pub mod task;
 
 pub use attempt::{Arm, FixedModel, ModelSource, Plan, Record};
