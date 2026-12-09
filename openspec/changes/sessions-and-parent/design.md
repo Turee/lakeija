@@ -165,8 +165,17 @@ pub trait Session: Send {
   - It checks the id before building any path: 36 characters, lowercase hex and hyphens in
     8-4-4-4-12, version nibble 7.
   - `uuid` with the `v7` feature makes the ids.
-  - Times are RFC 3339 UTC. The worker picks a small formatter over `SystemTime` or `humantime`
-    and records the choice here.
+  - Times are RFC 3339 UTC, to the second (`2026-12-09T12:34:56Z`). **Decided in vertical 1:**
+    a 20-line formatter over `SystemTime` (days since the epoch to a civil date, Howard
+    Hinnant's algorithm) in `session/time.rs`, with a unit test on known instants. No time crate
+    or `humantime`: the only need is to write the time, never to parse it, and a dependency
+    would not pay for that. Ordering never relies on the text, since the ids sort by time.
+  - **Decided in vertical 1:** `SessionInfo` has `created_at` and `updated_at` for the times, and
+    `turns: u64`. `interrupted` is worked out when a session is opened or listed (a `running`
+    status with no holder) and is never stored in `meta.json`; `SessionInfo::interrupted()` reads
+    it. `meta.json` also has `format: 1`, and a different number is an error naming the file.
+    `invocations` counts at `start`, so a killed invocation counts, while turns and tokens are
+    added at `end`, so a killed one adds none.
 - **`memory::MemorySessions`** is the in-memory adapter, for tests and embedders. It keeps
   sessions in an `Arc<Mutex<..>>` and refuses a second open while a handle lives. It also has a
   test switch to fail writes.

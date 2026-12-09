@@ -20,6 +20,7 @@ mod commands;
 mod finish;
 mod git;
 pub mod model;
+pub mod session;
 pub mod shell;
 
 pub use agent::{
