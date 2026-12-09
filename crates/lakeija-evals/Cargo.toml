@@ -1,9 +1,28 @@
 [package]
 name = "lakeija-evals"
-description = "Evaluation harness for lakeija (a stub until the evals change)"
+description = "Evaluation harness for lakeija: tasks, arms, results"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license = "MIT"
 repository.workspace = true
 publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "lakeija-evals"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+lakeija-agent.workspace = true
+lakeija-config.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["process", "sync", "time", "io-util"] }
+
+[dev-dependencies]
+tokio.workspace = true

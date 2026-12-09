@@ -1,0 +1,232 @@
+//! `lakeija-evals run`, as a function over arguments and an environment.
+
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use clap::error::ErrorKind;
+use clap::{Args, Parser, Subcommand};
+use lakeija_agent::shadowed;
+use lakeija_config::{Dirs, ModelSettings};
+
+use crate::attempt::{Arm, ModelSource, Plan};
+use crate::suite::run_suite;
+use crate::task::load_tasks;
+
+/// Run coding tasks against a model and report how it did.
+#[derive(Parser)]
+#[command(name = "lakeija-evals", version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run tasks x arms x repeats against the configured model.
+    ///
+    /// The model comes from LAKEIJA_BASE_URL, LAKEIJA_MODEL and LAKEIJA_API_KEY,
+    /// or the home config, as for `lakeija run`; --model replaces the name.
+    /// One line per finished attempt goes to stderr, the summary to stdout.
+    ///
+    /// Exit codes: 0 every attempt ran (passed or not), 1 an attempt was a
+    /// harness error, 2 a usage error, a missing model setting or a malformed
+    /// task.
+    Run(RunArgs),
+}
+
+#[derive(Args)]
+struct RunArgs {
+    /// The tasks directory.
+    #[arg(long, value_name = "DIR")]
+    tasks: Option<PathBuf>,
+    /// Run only this task; repeatable.
+    #[arg(long, value_name = "NAME")]
+    task: Vec<String>,
+    /// Run only this arm; repeatable. Default: every arm there is.
+    #[arg(long, value_enum)]
+    arm: Vec<Arm>,
+    /// Attempts per task and arm.
+    #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..))]
+    repeat: u32,
+    /// Attempts at a time.
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
+    jobs: u32,
+    /// The model's name, over the configured one.
+    #[arg(long, value_name = "NAME")]
+    model: Option<String>,
+    /// The output directory. Default: evals-out/<UTC time>.
+    #[arg(long, value_name = "DIR")]
+    out: Option<PathBuf>,
+    /// Keep each attempt's copy of the project.
+    #[arg(long)]
+    keep: bool,
+}
+
+/// Builds the model source from the loaded model settings.
+pub type BuildModels<'a> = &'a dyn Fn(&ModelSettings) -> Result<Arc<dyn ModelSource>, String>;
+
+/// The crate's own tasks directory.
+fn default_tasks() -> PathBuf {
+    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tasks"))
+}
+
+/// Run the program with `args` (without the program name) and return its exit
+/// code. `build_models` turns the model settings into the model source.
+pub async fn run_cli(
+    args: &[String],
+    env: &HashMap<String, String>,
+    build_models: BuildModels<'_>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    let parsed = Cli::try_parse_from(
+        std::iter::once("lakeija-evals".to_owned()).chain(args.iter().cloned()),
+    );
+    let Command::Run(args) = match parsed {
+        Ok(cli) => cli.command,
+        Err(error) => {
+            let code = match error.kind() {
+                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => 0,
+                _ => 2,
+            };
+            let text = error.to_string();
+            let _ = if code == 0 {
+                write!(out, "{text}")
+            } else {
+                write!(err, "{text}")
+            };
+            return code;
+        }
+    };
+    let mut fail = |message: String| {
+        let _ = writeln!(err, "lakeija-evals: {message}");
+        2
+    };
+    let arms = if args.arm.is_empty() {
+        // The baseline joins the default when it is built.
+        vec![Arm::Lakeija]
+    } else {
+        args.arm.clone()
+    };
+    if arms.contains(&Arm::Baseline) {
+        return fail("the baseline arm is not built yet".into());
+    }
+
+    let dirs = Dirs::from_env(env);
+    // A scratch directory with no lakeija.json: the model is the home config's
+    // and the environment's, never a project's.
+    let scratch = match tempfile::tempdir() {
+        Ok(dir) => dir,
+        Err(error) => return fail(format!("cannot make a temporary directory: {error}")),
+    };
+    let mut settings = match lakeija_config::load(env, &dirs, scratch.path(), &shadowed) {
+        Ok(config) => config.model,
+        Err(error) => return fail(error.to_string()),
+    };
+    if let Some(model) = &args.model {
+        settings.model.clone_from(model);
+    }
+    let models = match build_models(&settings) {
+        Ok(models) => models,
+        Err(message) => return fail(message),
+    };
+
+    let tasks_dir = args.tasks.clone().unwrap_or_else(default_tasks);
+    let all = match load_tasks(&tasks_dir) {
+        Ok(tasks) => tasks,
+        Err(error) => return fail(error.to_string()),
+    };
+    for wanted in &args.task {
+        if !all.iter().any(|task| &task.name == wanted) {
+            let known: Vec<&str> = all.iter().map(|task| task.name.as_str()).collect();
+            return fail(format!(
+                "unknown task `{wanted}` (tasks: {})",
+                known.join(", ")
+            ));
+        }
+    }
+    let tasks: Vec<_> = all
+        .into_iter()
+        .filter(|task| args.task.is_empty() || args.task.contains(&task.name))
+        .collect();
+
+    let out_dir = args
+        .out
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("evals-out").join(utc_stamp()));
+    let mut plan = Plan::new(tasks, arms);
+    plan.repeat = args.repeat;
+    plan.jobs = args.jobs as usize;
+    plan.keep = args.keep;
+    plan.env = env.clone();
+    plan.dirs = dirs;
+    let records = run_suite(Arc::new(plan), models, &out_dir, |record| {
+        let verdict = if record.is_harness_error() {
+            "harness error"
+        } else if record.pass {
+            "pass"
+        } else {
+            "fail"
+        };
+        let kept = record
+            .kept
+            .as_ref()
+            .map(|path| format!(" (kept {})", path.display()))
+            .unwrap_or_default();
+        let _ = writeln!(
+            err,
+            "{} {} #{}: {} [{}] in {:.1}s{kept}",
+            record.task, record.arm, record.attempt, verdict, record.outcome, record.wall_time_secs
+        );
+    })
+    .await;
+    let records = match records {
+        Ok(records) => records,
+        Err(error) => {
+            let _ = writeln!(err, "lakeija-evals: cannot write the results: {error}");
+            return 1;
+        }
+    };
+    let passed = records.iter().filter(|record| record.pass).count();
+    let broken = records
+        .iter()
+        .filter(|record| record.is_harness_error())
+        .count();
+    let _ = writeln!(
+        out,
+        "{passed} of {} attempts passed, {broken} harness errors; results in {}",
+        records.len(),
+        out_dir.display()
+    );
+    for record in records.iter().filter(|record| record.is_harness_error()) {
+        let _ = writeln!(err, "lakeija-evals: {}", record.reason);
+    }
+    u8::from(broken > 0)
+}
+
+/// The current UTC time as `YYYYMMDDTHHMMSSZ`.
+fn utc_stamp() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    let (days, rest) = ((secs / 86_400) as i64, secs % 86_400);
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}{month:02}{day:02}T{:02}{:02}{:02}Z",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
+}

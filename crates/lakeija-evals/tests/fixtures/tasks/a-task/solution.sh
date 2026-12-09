@@ -1,0 +1,1 @@
+echo fixed > out.txt
