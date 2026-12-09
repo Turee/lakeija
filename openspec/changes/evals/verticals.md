@@ -127,7 +127,7 @@ the bridge of D3. It gives the baseline's description to the prompt. A setup fai
 - [x] 4.4 `git log --oneline` through the bridge in the baseline prints the setup's commits
 - [x] 4.5 Every scenario of The baseline never runs unjailed has a passing test, with a `bwrap` that fails; a jail that fails in one attempt makes that attempt a `harness_error`
 - [x] 4.6 A two-arm `run_suite` over the test tasks with scripted models passes in both arms, and their records differ only in arm, timings and the shell description seen in the transcript
-- [ ] 4.7 The CI workflow is green on the pushed branch with the baseline tests run, not skipped
+- [x] 4.7 The CI workflow is green on the pushed branch with the baseline tests run, not skipped
 
 ## 5. The ten tasks <a id="v5-the-ten-tasks"></a>
 
