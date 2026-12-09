@@ -88,21 +88,103 @@ pub trait HostCommand: Send + Sync {
 }
 
 /// The shell's state when a host command is called.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct HostContext<'a> {
     cwd: &'a str,
+    files: &'a dyn ShellFiles,
+}
+
+impl std::fmt::Debug for HostContext<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostContext")
+            .field("cwd", &self.cwd)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> HostContext<'a> {
-    /// The context of a call made in the virtual directory `cwd`.
-    pub fn new(cwd: &'a str) -> Self {
-        Self { cwd }
+    /// The context of a call made in the virtual directory `cwd`, with
+    /// `files` as its view of the shell's files.
+    pub fn new(cwd: &'a str, files: &'a dyn ShellFiles) -> Self {
+        Self { cwd, files }
     }
 
     /// The shell's working directory, a virtual path such as `/work/src`.
     pub fn cwd(&self) -> &'a str {
         self.cwd
     }
+
+    /// The shell's files, as the shell itself sees them: writes pass the same
+    /// mounts and the `.git` guard as the model's own `>` and `mv`. Paths are
+    /// absolute virtual paths such as `/work/src/a.txt`.
+    pub fn files(&self) -> &'a dyn ShellFiles {
+        self.files
+    }
+}
+
+/// What a path is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileKind {
+    File,
+    Dir,
+}
+
+/// Why a file operation failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileErrorKind {
+    /// The path does not exist.
+    NotFound,
+    /// The shell refuses changes to the path (a read-only mount, `.git`).
+    ReadOnly,
+    /// Anything else.
+    Other,
+}
+
+/// A failed file operation: a kind to act on and a message to show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileError {
+    kind: FileErrorKind,
+    message: String,
+}
+
+impl FileError {
+    pub fn new(kind: FileErrorKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+
+    pub fn kind(&self) -> FileErrorKind {
+        self.kind
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl std::fmt::Display for FileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for FileError {}
+
+/// The shell's files, for host commands. Paths are absolute virtual paths.
+#[async_trait]
+pub trait ShellFiles: Send + Sync {
+    /// The whole content of the file at `path`.
+    async fn read(&self, path: &str) -> Result<Vec<u8>, FileError>;
+    /// Create or replace the file at `path`.
+    async fn write(&self, path: &str, bytes: &[u8]) -> Result<(), FileError>;
+    /// Remove the file or empty directory at `path`.
+    async fn remove(&self, path: &str) -> Result<(), FileError>;
+    /// Create the directory `path` and the ones above it that are missing.
+    async fn create_dir_all(&self, path: &str) -> Result<(), FileError>;
+    /// What `path` is, or `None` when it does not exist.
+    async fn kind(&self, path: &str) -> Option<FileKind>;
 }
 
 /// What a host command returns: its result, and whether the rest of the

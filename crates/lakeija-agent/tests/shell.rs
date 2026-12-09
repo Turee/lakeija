@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use lakeija_agent::shell::{
-    BashkitShell, CommandResult, HostCommand, HostCommandOutput, HostContext, Shell, ShellSettings,
+    BashkitShell, CommandResult, FileError, FileErrorKind, FileKind, HostCommand,
+    HostCommandOutput, HostContext, Shell, ShellSettings,
 };
 use tempfile::TempDir;
 
@@ -752,6 +753,131 @@ async fn existing_host_commands_need_no_context() {
     let mut shell = shell_with_probes(&fx.project).await;
     let result = shell.run("cd /tmp && probe a").await;
     assert_eq!(result.stdout, "args=a stdin=<none>\n", "{result:?}");
+}
+
+// Requirement: Host commands see the working directory and files
+
+/// A host command that does file work through `ctx.files()`, by the first
+/// argument: `read P`, `write P TEXT`, `remove P`, `mkdir P`, `kind P`.
+/// Relative paths are resolved against the working directory.
+struct Files;
+
+#[async_trait]
+impl HostCommand for Files {
+    fn name(&self) -> &str {
+        "files"
+    }
+
+    async fn run(&self, _: &[String], _: Option<&str>) -> HostCommandOutput {
+        CommandResult::error("needs context\n", 2).into()
+    }
+
+    async fn run_in(
+        &self,
+        ctx: HostContext<'_>,
+        args: &[String],
+        _: Option<&str>,
+    ) -> HostCommandOutput {
+        let path = if args[1].starts_with('/') {
+            args[1].clone()
+        } else {
+            format!("{}/{}", ctx.cwd(), args[1])
+        };
+        let files = ctx.files();
+        let outcome: Result<String, FileError> = match args[0].as_str() {
+            "read" => files
+                .read(&path)
+                .await
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()),
+            "write" => files
+                .write(&path, args[2].as_bytes())
+                .await
+                .map(|()| String::new()),
+            "remove" => files.remove(&path).await.map(|()| String::new()),
+            "mkdir" => files.create_dir_all(&path).await.map(|()| String::new()),
+            "kind" => Ok(match files.kind(&path).await {
+                Some(FileKind::File) => "file\n".to_owned(),
+                Some(FileKind::Dir) => "dir\n".to_owned(),
+                None => "none\n".to_owned(),
+            }),
+            other => panic!("unknown operation {other}"),
+        };
+        match outcome {
+            Ok(out) => CommandResult::ok(out).into(),
+            Err(error) => {
+                CommandResult::error(format!("{:?}: {}\n", error.kind(), error.message()), 1).into()
+            }
+        }
+    }
+}
+
+async fn shell_with_files(project: &Path) -> BashkitShell {
+    let mut settings = ShellSettings::new(project, "brief");
+    settings.host_commands = vec![Arc::new(Files)];
+    shell_with(settings).await
+}
+
+#[tokio::test]
+async fn a_host_command_reads_relative_to_the_working_directory() {
+    let fx = fixture();
+    fs::create_dir(fx.project.join("src")).unwrap();
+    fs::write(fx.project.join("src").join("a.txt"), "inside src\n").unwrap();
+    let mut shell = shell_with_files(&fx.project).await;
+    let result = shell.run("cd src && files read a.txt").await;
+    assert_eq!(result.stdout, "inside src\n", "{result:?}");
+    assert_eq!(shell.run("files kind a.txt").await.stdout, "file\n");
+    assert_eq!(shell.run("files kind /work/src").await.stdout, "dir\n");
+    assert_eq!(shell.run("files kind nothing").await.stdout, "none\n");
+    let missing = shell.run("files read nothing").await;
+    assert!(missing.stderr.starts_with("NotFound"), "{missing:?}");
+}
+
+#[tokio::test]
+async fn a_host_command_cannot_write_git() {
+    let fx = fixture();
+    with_git_dir(&fx.project);
+    let mut shell = shell_with_files(&fx.project).await;
+    let result = shell.run("files write /work/.git/config changed").await;
+    assert_eq!(result.exit_code, 1, "{result:?}");
+    assert!(result.stderr.starts_with("ReadOnly"), "{result:?}");
+    assert_eq!(
+        FileError::new(FileErrorKind::ReadOnly, "x").kind(),
+        FileErrorKind::ReadOnly
+    );
+    assert_eq!(
+        fs::read_to_string(fx.project.join(".git").join("config")).unwrap(),
+        GIT_CONFIG
+    );
+    let removal = shell.run("files remove /work/.git/config").await;
+    assert!(removal.stderr.starts_with("ReadOnly"), "{removal:?}");
+    assert!(fx.project.join(".git").join("config").exists());
+}
+
+#[tokio::test]
+async fn a_host_command_changes_the_project_on_disk() {
+    let fx = fixture();
+    let mut shell = shell_with_files(&fx.project).await;
+    let result = shell.run("files mkdir /work/a/b/c").await;
+    assert_eq!(result.exit_code, 0, "{result:?}");
+    assert!(fx.project.join("a/b/c").is_dir());
+    let result = shell.run("files write /work/a/b/c/new.txt hello").await;
+    assert_eq!(result.exit_code, 0, "{result:?}");
+    assert_eq!(
+        fs::read_to_string(fx.project.join("a/b/c/new.txt")).unwrap(),
+        "hello"
+    );
+    assert_eq!(shell.run("cat a/b/c/new.txt").await.stdout, "hello");
+    let result = shell.run("files remove /work/README.md").await;
+    assert_eq!(result.exit_code, 0, "{result:?}");
+    assert!(!fx.project.join("README.md").exists());
+}
+
+#[tokio::test]
+async fn files_do_not_leave_the_project_through_a_host_command() {
+    let fx = fixture();
+    let mut shell = shell_with_files(&fx.project).await;
+    let result = shell.run("files read /work/../outside.txt").await;
+    assert!(!result.stdout.contains(OUTSIDE_CONTENT), "{result:?}");
 }
 
 // Setup errors
