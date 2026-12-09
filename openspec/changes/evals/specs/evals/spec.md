@@ -1,0 +1,323 @@
+## Purpose
+
+The eval harness in `lakeija-evals`. It runs coding tasks through lakeija's virtual shell and
+through a jailed real bash, with the same model and loop, and reports pass rates, costs, failing
+commands and patch failures.
+
+## ADDED Requirements
+
+### Requirement: A task is a directory
+
+A task SHALL be a directory whose name is the task's name, holding:
+- `task.json` with `expect` (`done` or `ask`, default `done`) and optional `budgets`
+  (`max_turns`, `max_tokens`, `max_wall_time_secs`, `command_timeout_secs`), and no other key;
+- `brief.md`;
+- `project/`, the fixture, which may hold a `lakeija.json`;
+- `check.sh`;
+- `setup.sh`, optional;
+- `solution.sh`, required when `expect` is `done`.
+
+#### Scenario: A minimal task
+
+- **WHEN** a directory `a-task` holds `task.json` `{}`, `brief.md`, `project/`, `check.sh` and `solution.sh`
+- **THEN** it loads as task `a-task` expecting `done`, with no budgets of its own
+
+### Requirement: Loading the task set
+
+The task set SHALL be every task directory under the tasks directory (default: the crate's
+`tasks/`), in name order. A malformed task SHALL be an error naming the task and the problem, and
+the run SHALL make no attempt. Malformed means a missing file, an unknown key, an unparsable
+`task.json`, or `expect: done` without `solution.sh`.
+
+#### Scenario: Tasks load in name order
+
+- **WHEN** the tasks directory holds valid tasks `b-task` and `a-task`
+- **THEN** the task set is `a-task`, then `b-task`
+
+#### Scenario: A malformed task stops the run
+
+- **WHEN** a task's `task.json` holds the key `expected`
+- **THEN** `lakeija-evals run` exits 2 before any model request, and stderr names the task and the key `expected`
+
+### Requirement: Every task proves itself
+
+Every shipped task SHALL be checked without a model, as part of `cargo test`. For a task
+expecting `done`, its check SHALL fail on the fixture after setup alone and pass after its
+`solution.sh` has run there. For a task expecting `ask`, its check SHALL pass on the untouched
+fixture. Each case is given the outcome the task expects.
+
+#### Scenario: A solved task passes
+
+- **WHEN** the self-test copies a `done` task, runs `setup.sh`, then `solution.sh`, then `check.sh` with outcome `done`
+- **THEN** the check exits 0
+
+#### Scenario: An unsolved task fails
+
+- **WHEN** the self-test runs the same task's `check.sh` after `setup.sh` alone, with outcome `done`
+- **THEN** the check exits non-zero
+
+### Requirement: Each attempt runs on a fresh copy
+
+Each attempt SHALL copy the task's `project/` to a new temporary directory, run `setup.sh` there
+if the task has one, then run the agent with that copy as the project directory and `brief.md`
+as the brief. `solution.sh`, `check.sh` and `task.json` SHALL never be in the copy. The copy
+SHALL be removed after the check unless `--keep` is given. A failing setup SHALL make the attempt
+a harness error naming the task and setup's stderr, with no model request.
+
+#### Scenario: Attempts do not share files
+
+- **WHEN** one attempt of a task writes `notes.txt` and a second attempt of the same task lists its project
+- **THEN** the second attempt's project has no `notes.txt`
+
+### Requirement: Reproducible setup
+
+`setup.sh` SHALL run with the host's bash, in the copy, with a fixed git author, committer and
+dates in its environment and `main` as the default branch, so that the commit ids are the same
+on every attempt and host.
+
+#### Scenario: Setup history is reproducible
+
+- **WHEN** two attempts of a task whose setup makes three commits run `git log --format=%H`
+- **THEN** both see the same three commit ids
+
+### Requirement: The lakeija arm
+
+The `lakeija` arm SHALL run each attempt through `lakeija_agent::run` as `lakeija run` does: with
+the bashkit shell, and the registered commands and budgets of the copy's `lakeija.json`, loaded
+with `lakeija-config`. The task's `budgets` SHALL override the budgets of the config files.
+
+#### Scenario: A registered command is available
+
+- **WHEN** a task's `lakeija.json` registers `tests` and a scripted model runs `tests` in the lakeija arm
+- **THEN** the registered command runs in the copy and its output reaches the model
+
+### Requirement: The baseline arm
+
+The `baseline` arm SHALL run each attempt through the same `lakeija_agent::run`, with the same
+model client, budgets and host commands as the lakeija arm. It SHALL supply a shell factory whose
+shell is a real `bash` in a bubblewrap jail, started per attempt. The prompt's shell description
+SHALL say it is a real bash in a sandbox with no network. When the jail cannot be set up, every
+baseline attempt SHALL be a harness error naming bwrap's message, and the lakeija arm SHALL go on.
+
+#### Scenario: The jail cannot be set up
+
+- **WHEN** `bwrap` fails to set up the jail and both arms run one task
+- **THEN** the baseline attempt is a harness error naming bwrap's message, and the lakeija attempt runs as usual
+
+### Requirement: What the baseline may do
+
+The baseline shell SHALL start in `/work`, the attempt's copy, which it may read and write. It
+SHALL have a private writable `/tmp`. It SHALL see read-only `/usr`, `/bin`, `/sbin`, `/lib`,
+`/lib64`, `/etc` and, where they exist, `/nix/store` and `/run/current-system`. It may run any
+program found there. `/task/brief.md` and `/task/budget` SHALL hold the same text as in the
+lakeija arm, with `/task/budget` rewritten before each command.
+
+#### Scenario: Writes reach the copy
+
+- **WHEN** the baseline shell runs `cd src && printf 'a\n' > new.txt`
+- **THEN** `src/new.txt` exists in the copy with content `a`
+
+#### Scenario: The brief is there
+
+- **WHEN** the baseline shell runs `cat /task/brief.md`
+- **THEN** stdout is the task's brief
+
+### Requirement: What the baseline may not do
+
+The baseline shell SHALL NOT reach the network, see the home directory or other host paths, or
+see host processes. It SHALL NOT write `/work/.git`, `/work/lakeija.json` or `/task`. Its
+environment SHALL hold only `PATH`, `HOME=/tmp`, `LANG`, `TERM=dumb` and the bridge's own
+variables, never the harness's. Nothing it starts SHALL outlive the attempt.
+
+#### Scenario: No network, no home
+
+- **WHEN** the baseline shell runs `ls` on the harness's home path written literally, and `bash -c 'exec 3<>/dev/tcp/1.1.1.1/80'`
+- **THEN** both exit non-zero
+
+#### Scenario: .git stays read-only
+
+- **WHEN** the baseline shell runs `echo x >> .git/config` in a copy with a `.git` directory
+- **THEN** the exit code is not 0 and `.git/config` in the copy is unchanged
+
+#### Scenario: No key in the environment
+
+- **WHEN** the harness runs with `LAKEIJA_API_KEY` set and the baseline shell runs `env`
+- **THEN** stdout holds no `LAKEIJA_` variable
+
+### Requirement: Baseline state persists
+
+The baseline shell SHALL keep its working directory, variables and functions from one command to
+the next. Each command SHALL run with stdin from `/dev/null`, with stdout and stderr kept apart
+and cut to the output budget as in the lakeija arm.
+
+#### Scenario: State persists
+
+- **WHEN** the baseline shell runs `cd src; X=1`, then `echo "$PWD $X"`
+- **THEN** the second command prints `/work/src 1`
+
+### Requirement: A lost baseline shell restarts
+
+A baseline shell is lost when a command runs past the command timeout or the deadline, or exits
+the shell. Then the baseline SHALL kill the jail and everything in it. The command's answer SHALL
+hold what it had written, with exit code 124 for a timeout and otherwise the shell's own code. A
+stderr note SHALL say the shell was restarted in `/work` and its state lost. The next command
+SHALL run in a new jail.
+
+#### Scenario: A timeout restarts the shell
+
+- **WHEN** the command timeout is 1 second and the baseline shell runs `X=1; sleep 30`, then `echo "${X:-unset} $PWD"`
+- **THEN** the first returns within a few seconds with exit code 124 and the restart note on stderr
+- **AND** the second prints `unset /work`
+
+#### Scenario: exit restarts the shell
+
+- **WHEN** the baseline shell runs `exit 3`, then `pwd`
+- **THEN** the first returns exit code 3 with the restart note, and the second prints `/work`
+
+### Requirement: The command bridge
+
+In the baseline, each host command of the run SHALL be an executable first on the `PATH`. It
+SHALL call that host command in the harness with its arguments, the caller's working directory,
+the copy as its files (`.git` and `lakeija.json` read-only), and stdin when stdin is a pipe or a
+regular file. It then writes the command's stdout and stderr and exits with its code.
+
+#### Scenario: apply-patch through the bridge
+
+- **WHEN** the baseline shell runs `cd src && apply-patch` with an Update File patch on `a.txt` in a here-doc
+- **THEN** `src/a.txt` in the copy holds the change and the exit code is 0
+
+#### Scenario: A registered command in a pipe
+
+- **WHEN** a task registers `tests` printing `2 passed` and the baseline shell runs `tests | grep -c passed`
+- **THEN** stdout is `1`
+
+### Requirement: finish through the bridge
+
+A host command that ends the script, such as `finish`, SHALL stop the rest of the model's command
+in the baseline. The output written before it SHALL be kept.
+
+#### Scenario: finish stops the script
+
+- **WHEN** a scripted model in the baseline runs `echo before; finish done ok; echo after`
+- **THEN** the run's outcome is `done` with reason `ok`, and the command's output holds `before` and not `after`
+
+### Requirement: Pass or fail
+
+After the run, the attempt SHALL run `check.sh` with the host's bash, in the copy, with a
+60-second timeout and the variables `LAKEIJA_EVAL_OUTCOME`, `LAKEIJA_EVAL_REASON` and
+`LAKEIJA_EVAL_TASK` (the task directory). An attempt SHALL pass only when the run's outcome
+equals the task's `expect` and the check exits 0. The last 2000 bytes of the check's output SHALL
+be kept in the record.
+
+#### Scenario: Right tree, wrong outcome
+
+- **WHEN** a `done` task's check would pass but the run ends with `failed`
+- **THEN** the attempt does not pass
+
+#### Scenario: An ask task
+
+- **WHEN** a task expects `ask`, the run ends with `ask` and the project is unchanged
+- **THEN** the attempt passes
+
+### Requirement: What an attempt measures
+
+Each attempt SHALL record:
+- the task, arm, attempt number, the model's name, outcome, reason, expected outcome and pass;
+- the check's output;
+- turns, input and output tokens, and wall time.
+
+From the transcript it SHALL also record:
+- the number of `bash` calls;
+- the number that exited non-zero;
+- the number that answered exit 127 or "command not found";
+- for each failed call, its first word and the first line of its stderr.
+
+#### Scenario: Not-found commands are counted
+
+- **WHEN** a scripted model runs `rev x`, which answers `command not found` with exit 127, then `true`, then `finish done ok`
+- **THEN** the record has 3 commands, 1 failed, 1 not found, and a failure `rev` with its stderr line
+
+### Requirement: Patch failures and recoveries
+
+In both arms the harness SHALL record each call of `apply-patch` or `apply_patch`, however it was
+reached. It records the exit code, the first line of stderr on a failure, and the files the patch
+named. A failed call SHALL count as recovered when a later call in the same attempt succeeds on a
+file the failed call named. Each attempt SHALL record patch calls, failures, recoveries and the
+failures' first stderr lines.
+
+#### Scenario: A failed patch then a good one
+
+- **WHEN** a scripted model's first `apply-patch` on `a.txt` names a context line that is not in the file, and its second on `a.txt` applies
+- **THEN** the record has 2 patch calls, 1 failure, 1 recovered
+
+### Requirement: lakeija-evals run options
+
+`lakeija-evals run` SHALL take these options:
+- `--tasks <dir>`;
+- `--task <name>`, repeatable, where an unknown name exits 2;
+- `--arm lakeija|baseline`, repeatable, both by default;
+- `--repeat <n>`, default 3;
+- `--jobs <n>`, default 1;
+- `--model <name>`;
+- `--out <dir>`, default `evals-out/<UTC time>`;
+- `--keep`.
+
+It SHALL print one line per finished attempt to stderr, and the summary to stdout.
+
+#### Scenario: One task, one arm
+
+- **WHEN** a test runs `lakeija-evals run --task a-task --arm lakeija --repeat 2` with the model injected as a scripted fake
+- **THEN** two attempts run, `results.jsonl` holds two lines with arm `lakeija`, and the exit code is 0
+
+### Requirement: lakeija-evals run model and exit codes
+
+`lakeija-evals run` SHALL load the model as `lakeija run` does, with env over the home config,
+and `--model` replacing only the model's name. A missing model setting SHALL exit 2 before any
+attempt, naming what is missing. The run SHALL exit 0 when every attempt ran, whether it passed
+or not, and 1 when any attempt was a harness error (setup, jail, check timeout).
+
+#### Scenario: No model configured
+
+- **WHEN** `lakeija-evals run` runs with no model in the env or the home config
+- **THEN** it exits 2 and stderr names the missing setting, before any task is set up
+
+### Requirement: The results directory
+
+A run SHALL write `results.jsonl` to its output directory, one JSON object per attempt with the
+fields of the two measurement requirements, appended as each attempt ends. It SHALL also write
+`transcripts/<task>.<arm>.<n>.jsonl`, in lakeija's message format, and `summary.json` and
+`summary.md` at the end. No endpoint, API key or header SHALL be written to any of these files.
+
+#### Scenario: The key stays out
+
+- **WHEN** a run's model has the API key `sk-test-123`
+- **THEN** no file in the output directory contains `sk-test-123`
+
+### Requirement: The summary
+
+The summary SHALL hold:
+- passes over attempts, per task, model and arm;
+- per model and arm:
+  - the pass rate;
+  - the mean turns, tokens and wall time;
+  - patch calls, with the failure and recovery rates;
+  - not-found commands per attempt;
+  - the ten most frequent failures by first word and stderr line.
+
+`summary.md` SHALL show it as Markdown tables.
+
+#### Scenario: Totals per arm
+
+- **WHEN** a run of one model has two lakeija attempts, one passed, and two baseline attempts, both passed
+- **THEN** the totals show a 50% pass rate for lakeija and 100% for baseline
+
+### Requirement: lakeija-evals report
+
+`lakeija-evals report <dir>...` SHALL rebuild the summary from the `results.jsonl` of one or more
+result directories and print it, and write it with `--out <dir>`, so that runs of different
+models compare in one table.
+
+#### Scenario: Two models in one table
+
+- **WHEN** `lakeija-evals report` is given a directory of a run with model `small` and one with model `large`
+- **THEN** the pass-rate table has rows or columns for both models and both arms
