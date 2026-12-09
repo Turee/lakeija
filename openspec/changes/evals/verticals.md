@@ -14,13 +14,13 @@ measured runner. Every slice is tested with `ScriptedModel` only.
 
 | # | Vertical | Issue | Type | Tier | Verified with | Blocked by | Delivers |
 |---|----------|-------|------|------|---------------|------------|----------|
-| 1 | Shell seam in the agent | TBD | AFK | easy | agent-loop tests with a recording fake shell | - | `ShellFactory`, `ShellOptions.shell`, the prompt description, `ShellSetupError::Other` |
-| 2 | Runner and the lakeija arm | TBD | AFK | medium | `run_suite` and CLI tests over a test tasks dir with scripted models | - | task format, fresh copies, fixed-identity setup, lakeija arm, checks, `results.jsonl`, transcripts, `lakeija-evals run` |
-| 3 | Measurements, summary and report | TBD | AFK | medium | unit tests over hand-written transcripts and results; `run_suite` tests | 2 | command failures, not-found, `RecordingPatch`, recoveries, `summary.json`/`.md`, `lakeija-evals report` |
-| 4 | Baseline arm: jailed bash and the bridge | TBD | AFK | hard | adapter tests through the `Shell` port with bwrap; `run_suite` in both arms | 1, 3 | the jailed persistent bash, restarts, the command bridge, `--arm baseline` |
-| 5 | The ten tasks | TBD | AFK | medium | the task self-test in `cargo test` | 2 | ten fresh tasks with checks and solutions, self-test |
-| 6 | README: evals | TBD | AFK | easy | review against the shipped CLI | 4, 5 | an "Evals" section |
-| 7 | First real run | TBD | HITL | easy | needs human | 6 | a run against the operator's small and large model; the summary as the operator decides |
+| 1 | Shell seam in the agent | #44 | AFK | easy | agent-loop tests with a recording fake shell | - | `ShellFactory`, `ShellOptions.shell`, the prompt description, `ShellSetupError::Other` |
+| 2 | Runner and the lakeija arm | #45 | AFK | medium | `run_suite` and CLI tests over a test tasks dir with scripted models | - | task format, fresh copies, fixed-identity setup, lakeija arm, checks, `results.jsonl`, transcripts, `lakeija-evals run` |
+| 3 | Measurements, summary and report | #46 | AFK | medium | unit tests over hand-written transcripts and results; `run_suite` tests | 2 | command failures, not-found, `RecordingPatch`, recoveries, `summary.json`/`.md`, `lakeija-evals report` |
+| 4 | Baseline arm: jailed bash and the bridge | #47 | AFK | hard | adapter tests through the `Shell` port with bwrap; `run_suite` in both arms | 1, 3 | the jailed persistent bash, restarts, the command bridge, `--arm baseline` |
+| 5 | The ten tasks | #48 | AFK | medium | the task self-test in `cargo test` | 2 | ten fresh tasks with checks and solutions, self-test |
+| 6 | README: evals | #49 | AFK | easy | review against the shipped CLI | 4, 5 | an "Evals" section |
+| 7 | First real run | #50 | HITL | easy | needs human | 6 | a run against the operator's small and large model; the summary as the operator decides |
 
 ## 1. Shell seam in the agent <a id="v1-shell-seam-in-the-agent"></a>
 
@@ -28,7 +28,7 @@ measured runner. Every slice is tested with `ScriptedModel` only.
 - **Tier:** easy. It is a trait and one call site in `drive`, plus a prompt parameter; the shape is in design D1.
 - **Verified with:** integration tests in `crates/lakeija-agent/tests/` with `ScriptedModel` and a recording fake shell; the existing suite unchanged
 - **Blocked by:** None
-- **Issue:** TBD
+- **Issue:** #44
 - **Specs:** agent-loop: A host can supply the shell; A supplied shell describes itself in the prompt
 - **Human step:** None
 
@@ -50,7 +50,7 @@ host-process line. No behaviour changes without a factory.
 - **Tier:** medium. The design fixes the formats. The choices left are the runner's structure, the concurrency with `--jobs`, and the config wiring shared with the CLI.
 - **Verified with:** `lakeija-evals` integration tests over a test-only tasks directory (`crates/lakeija-evals/tests/fixtures/tasks/`) with a `ModelSource` of scripted models; CLI tests running the binary with a clean env
 - **Blocked by:** None
-- **Issue:** TBD
+- **Issue:** #45
 - **Specs:** evals: A task is a directory; Loading the task set; Each attempt runs on a fresh copy; Reproducible setup; The lakeija arm; Pass or fail; lakeija-evals run options (lakeija arm); lakeija-evals run model and exit codes; The results directory (`results.jsonl` and transcripts)
 - **Human step:** None
 
@@ -84,7 +84,7 @@ OpenAI client from the config with the `--model` override. `evals-out/` is added
 - **Tier:** medium. Transcript parsing, a recording wrapper and table rendering are all specified. The choices left are in the normalisation of patch paths and the table layout.
 - **Verified with:** unit tests over hand-written transcripts and `results.jsonl` files; `RecordingPatch` tests over a temp `ShellFiles`; `run_suite` tests with scripted models
 - **Blocked by:** 2
-- **Issue:** TBD
+- **Issue:** #46
 - **Specs:** evals: What an attempt measures; Patch failures and recoveries; The results directory (`summary.json`, `summary.md`); The summary; The summary says what it was made with; lakeija-evals report
 - **Human step:** None
 
@@ -109,7 +109,7 @@ report <dir>... [--out <dir>]` rebuilds the summary from results files.
 - **Tier:** hard. It manages processes in a jail (a persistent bash, FIFOs, timeouts, killing a PID namespace), plus a two-sided protocol, `finish` stopping a running script, and restart semantics. The work is about concurrency and lifecycle.
 - **Verified with:** adapter tests through the `Shell` port over temp dirs, never skipped (bwrap in `nix develop` and CI); bridge tests with fake host commands; `run_suite` tests in both arms with scripted models
 - **Blocked by:** 1, 3
-- **Issue:** TBD
+- **Issue:** #47
 - **Specs:** evals: The baseline arm; The baseline never runs unjailed; What the baseline may do; What the baseline may not do; Baseline state persists; A lost baseline shell restarts; The command bridge; finish through the bridge; lakeija-evals run options (`--arm baseline`)
 - **Human step:** None
 
@@ -135,7 +135,7 @@ the bridge of D3. It gives the baseline's description to the prompt. A setup fai
 - **Tier:** medium. Ten tasks need careful briefs and checks that accept every correct solution and reject the fixture. They also need fixed git identities, and setup for the large tree.
 - **Verified with:** the task self-test as an integration test over `crates/lakeija-evals/tasks/`
 - **Blocked by:** 2
-- **Issue:** TBD
+- **Issue:** #48
 - **Specs:** evals: Every task proves itself
 - **Human step:** None
 
@@ -156,7 +156,7 @@ each one without a model.
 - **Tier:** easy. It documents what is shipped.
 - **Verified with:** review against the shipped CLI: every command in the section runs as written with a scripted model or `--help`
 - **Blocked by:** 4, 5
-- **Issue:** TBD
+- **Issue:** #49
 - **Specs:** None (documents the evals spec)
 - **Human step:** None
 
@@ -182,7 +182,7 @@ It contains no endpoint, host name or key.
 - **Tier:** easy. It is a command to run once the operator has given the endpoint.
 - **Verified with:** needs human
 - **Blocked by:** 6
-- **Issue:** TBD
+- **Issue:** #50
 - **Specs:** None
 - **Human step:** The operator provides the endpoint and models (Open Question 1), then runs or lets the orchestrator run `lakeija-evals run` for a small and a large model, and sees the first summary. Only after the operator has seen it is `summary.md` committed: model names, no endpoints, no transcripts (Open Question 2, decided by the project orchestrator). This vertical is not part of the change's acceptance if the endpoint is not available before the PR. It then moves to a follow-up issue.
 
