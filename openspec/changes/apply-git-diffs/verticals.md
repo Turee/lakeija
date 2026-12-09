@@ -107,11 +107,11 @@ relative to the working directory, and several are applied together.
 
 **Acceptance:**
 
-- [ ] 3.1 From `/work/src`, a diff of `src/a.txt` piped into `git apply` exits 0 with empty stdout and edits `/work/src/a.txt`; `-v` prints the report
-- [ ] 3.2 `git apply --check` with a failing hunk exits 1 with `error: ` naming the file and hunk, and changes nothing; a diff that does not parse exits 128
-- [ ] 3.3 `git apply --3way x.diff` exits 129 naming `--3way`; `git apply a.diff b.diff` applies both or neither
-- [ ] 3.4 With the jail unavailable, `git apply` works while `git log` still exits 126; a diff into `.git` is refused; outside `/work`, `git apply` exits 128
-- [ ] 3.5 A fuzzy hunk through `git apply` exits 0 with empty stdout and `warning: fuzzy ...` on stderr; empty input exits 128
+- [x] 3.1 From `/work/src`, a diff of `src/a.txt` piped into `git apply` exits 0 with empty stdout and edits `/work/src/a.txt`; `-v` prints the report
+- [x] 3.2 `git apply --check` with a failing hunk exits 1 with `error: ` naming the file and hunk, and changes nothing; a diff that does not parse exits 128
+- [x] 3.3 `git apply --3way x.diff` exits 129 naming `--3way`; `git apply a.diff b.diff` applies both or neither
+- [x] 3.4 With the jail unavailable, `git apply` works while `git log` still exits 126; a diff into `.git` is refused; outside `/work`, `git apply` exits 128
+- [x] 3.5 A fuzzy hunk through `git apply` exits 0 with empty stdout and `warning: fuzzy ...` on stderr; empty input exits 128
 
 ## 4. Prompt, help and README <a id="v4-prompt-help-and-readme"></a>
 
