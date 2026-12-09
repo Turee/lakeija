@@ -53,10 +53,12 @@ them, and creating a `.git` anywhere. Reads still pass through. Closes #18.
 - **Specs:** shell: Host commands see the working directory and files
 - **Human step:** None
 
-`HostCommand::run_in(ctx, args, stdin)`, with a default that calls `run`. `HostContext` carries
-`cwd` and `&dyn ShellFiles` (read, write, remove, create_dir_all, kind), with `FileError` in
-lakeija's own types. `HostBridge` calls `run_in` and implements `ShellFiles` over the builtin's
-VFS, so writes pass the mounts and the guard.
+`HostCommand::run_in` and `HostContext` (with `cwd()`) came in with the config change. This
+vertical adds a `files()` accessor to `HostContext`, returning `&dyn ShellFiles` (read, write,
+remove, create_dir_all, kind), with `FileError` in lakeija's own types. It keeps config's
+callers and the `Copy` and `Debug` derives working, adjusting them only where the trait object
+demands it. `HostBridge` implements `ShellFiles` over the builtin's VFS, so writes pass the
+mounts and the guard (`is_protected`).
 
 **Acceptance:**
 
@@ -78,7 +80,8 @@ VFS, so writes pass the mounts and the guard.
 The `apply-patch` host command and its second name `apply_patch`. Each is a public type that a
 host can register, tested by registering it in a test shell. It has a parser, a planner and
 writes through `ShellFiles` with rollback. The patch comes from stdin or one argument. Paths are
-confined to `/work` with no `.git`, and the errors are written for a model. `--help` and a
+confined to `/work` with no `.git`, and the errors are written for a model. `apply_patch` is added to
+`LAKEIJA_COMMANDS` in `commands.rs`, so a registered command cannot take that name. `--help` and a
 missing patch print the format.
 
 **Acceptance:**

@@ -81,9 +81,9 @@ bubblewrap 0.11.2):
 ### 1. Host commands get the working directory and the file system through the port
 
 `HostCommand` gains `async fn run_in(&self, ctx: HostContext<'_>, args, stdin) ->
-HostCommandOutput`. Its default body calls the existing `run(args, stdin)`. `HostContext`
-carries `cwd: &str`, the virtual path, and `files: &dyn ShellFiles`, a small lakeija trait with
-these methods:
+HostCommandOutput`. Its default body calls the existing `run(args, stdin)`. The config change
+merged this first (PR #26), with `HostContext::cwd()`. This change adds `HostContext::files()`,
+returning `&dyn ShellFiles`, a small lakeija trait with these methods:
 
 - `read(path) -> Result<Vec<u8>, FileError>`
 - `write(path, bytes)`
