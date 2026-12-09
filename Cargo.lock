@@ -1357,6 +1357,7 @@ name = "lakeija-config"
 version = "0.1.0"
 dependencies = [
  "jsonschema",
+ "lakeija-agent",
  "schemars",
  "serde",
  "serde_json",

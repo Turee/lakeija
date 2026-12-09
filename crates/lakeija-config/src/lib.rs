@@ -130,10 +130,14 @@ pub struct CommandConfig {
 /// Load the config of a run on `project_dir`. A missing file counts as empty.
 /// Each setting comes from `env`, else the project config, else the home
 /// config, else its default.
+///
+/// `reserved` says what a command name would shadow, if anything (for the
+/// agent, `lakeija_agent::shadowed`): such a command is an error.
 pub fn load(
     env: &HashMap<String, String>,
     dirs: &Dirs,
     project_dir: &Path,
+    reserved: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Config, ConfigError> {
     let home_path = dirs.home_config();
     let home: HomeConfig = match &home_path {
@@ -148,7 +152,12 @@ pub fn load(
         project.budgets.unwrap_or_default(),
         home.budgets.unwrap_or_default(),
     )?;
-    let commands = file::commands(&project_path, project.commands.unwrap_or_default())?;
+    let commands = file::commands(
+        &project_path,
+        project.commands.unwrap_or_default(),
+        reserved,
+        budgets.command_timeout,
+    )?;
     let model = model(env, home.model.unwrap_or_default(), home_path.as_deref())?;
     Ok(Config {
         model,

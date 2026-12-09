@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::path::Path;
+use std::time::Duration;
 
 use schemars::{JsonSchema, schema_for};
 use serde::Deserialize;
@@ -178,6 +179,8 @@ fn objects_only(file: &Value) -> Result<(), ConfigError> {
 pub(crate) fn commands(
     path: &Path,
     commands: BTreeMap<String, CommandKeys>,
+    reserved: &dyn Fn(&str) -> Option<String>,
+    command_timeout: Duration,
 ) -> Result<BTreeMap<String, CommandConfig>, ConfigError> {
     let error = |key: String, message: &str| {
         Err(ConfigError::new(message)
@@ -194,8 +197,24 @@ pub(crate) fn commands(
                      not starting with `.` or `-`",
                 );
             }
+            if let Some(what) = reserved(&name) {
+                return error(
+                    format!("commands.{name}"),
+                    &format!("`{name}` is {what}: a command must not shadow it"),
+                );
+            }
             if keys.argv.is_empty() {
                 return error(format!("commands.{name}.argv"), "must not be empty");
+            }
+            if keys.timeout_secs.map(seconds) > Some(command_timeout) {
+                let budget = command_timeout.as_secs();
+                return error(
+                    format!("commands.{name}.timeout_secs"),
+                    &format!(
+                        "above the command timeout budget of {budget} s \
+                         (budgets.command_timeout_secs)"
+                    ),
+                );
             }
             let command = CommandConfig {
                 argv: keys.argv,

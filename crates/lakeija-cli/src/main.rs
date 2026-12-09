@@ -15,7 +15,7 @@ use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use lakeija_agent::model::Usage;
 use lakeija_agent::model::openai::OpenAiChat;
-use lakeija_agent::{Event, Outcome, RunResult, RunSettings};
+use lakeija_agent::{Event, Outcome, RegisteredCommand, RunResult, RunSettings, shadowed};
 use lakeija_config::{Dirs, ModelSettings};
 
 /// A small coding agent that works through a virtual bash.
@@ -35,6 +35,8 @@ enum Command {
     /// config, $XDG_CONFIG_HOME/lakeija/config.json
     /// (~/.config/lakeija/config.json). Budgets come from LAKEIJA_*
     /// variables, lakeija.json in the project directory or the home config.
+    /// Commands registered in lakeija.json run as processes on this host,
+    /// with your rights, when the model calls them.
     /// The result is printed on stdout as JSON, progress on stderr.
     ///
     /// Exit codes: 0 done, 1 failed, 2 usage error, 3 error (model failure,
@@ -138,7 +140,8 @@ async fn run(brief: &str, project_dir: PathBuf) -> RunResult {
     let env: HashMap<String, String> = std::env::vars_os()
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
         .collect();
-    let config = match lakeija_config::load(&env, &Dirs::from_env(&env), &project_dir) {
+    let dirs = Dirs::from_env(&env);
+    let config = match lakeija_config::load(&env, &dirs, &project_dir, &shadowed) {
         Ok(config) => config,
         Err(error) => return not_started(error.to_string()),
     };
@@ -157,6 +160,17 @@ async fn run(brief: &str, project_dir: PathBuf) -> RunResult {
     settings.max_wall_time = config.budgets.max_wall_time;
     settings.shell.timeout = config.budgets.command_timeout;
     settings.shell.output_budget = config.budgets.output_budget_bytes;
+    settings.shell.commands = config
+        .commands
+        .into_iter()
+        .map(|(name, command)| RegisteredCommand {
+            name,
+            argv: command.argv,
+            description: command.description,
+            timeout: command.timeout,
+            output_budget: command.output_budget_bytes,
+        })
+        .collect();
     lakeija_agent::run(brief, &model, settings, show).await
 }
 
