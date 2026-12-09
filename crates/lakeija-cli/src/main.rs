@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::OnceLock;
 
 use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
@@ -66,11 +67,44 @@ enum Command {
     /// message), 3 error (also an unknown, malformed or busy session, or one
     /// of another project), 4 ask, 5 budget_exhausted.
     Resume(ResumeArgs),
+    /// Work with the sessions kept in the state directory.
+    Sessions {
+        #[command(subcommand)]
+        command: SessionsCommand,
+    },
     /// Print the JSON Schema of a config file.
     Schema {
         /// Which file.
         file: ConfigFile,
     },
+}
+
+#[derive(Subcommand)]
+enum SessionsCommand {
+    /// Print each session's metadata as a JSON line, newest first.
+    ///
+    /// A session whose metadata cannot be read is skipped, with a warning
+    /// on stderr. A running session is listed as it is; no hold is taken.
+    List {
+        /// List only the sessions of this project directory.
+        #[arg(long, value_name = "PATH")]
+        dir: Option<PathBuf>,
+    },
+}
+
+/// How progress is written on stderr.
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum ProgressFormat {
+    /// Human-readable lines.
+    Text,
+    /// One JSON object per line, and nothing else.
+    Jsonl,
+}
+
+static PROGRESS: OnceLock<ProgressFormat> = OnceLock::new();
+
+fn jsonl() -> bool {
+    PROGRESS.get() == Some(&ProgressFormat::Jsonl)
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -83,6 +117,9 @@ enum ConfigFile {
 
 #[derive(Args)]
 struct ResumeArgs {
+    /// How progress is written on stderr.
+    #[arg(long, value_enum, default_value = "text")]
+    progress: ProgressFormat,
     /// The session to resume: its id, as `run` reported it.
     #[arg(value_name = "SESSION")]
     session: String,
@@ -99,6 +136,9 @@ struct ResumeArgs {
 
 #[derive(Args)]
 struct RunArgs {
+    /// How progress is written on stderr.
+    #[arg(long, value_enum, default_value = "text")]
+    progress: ProgressFormat,
     /// The project directory the agent works in.
     #[arg(long, value_name = "PATH", default_value = ".")]
     dir: PathBuf,
@@ -159,6 +199,7 @@ async fn main() -> ExitCode {
     // clap exits with 2 on a usage error by itself.
     let result = match Cli::parse().command {
         Command::Run(args) => {
+            let _ = PROGRESS.set(args.progress);
             let brief = match args.read_brief() {
                 Ok(brief) => brief,
                 Err((kind, message)) => usage_error("run", kind, message),
@@ -166,22 +207,65 @@ async fn main() -> ExitCode {
             run(&brief, args.dir).await
         }
         Command::Resume(args) => {
+            let _ = PROGRESS.set(args.progress);
             let message = match args.read_message() {
                 Ok(message) => message,
                 Err((kind, message)) => usage_error("resume", kind, message),
             };
             resume(&args.session, &message, args.dir).await
         }
+        Command::Sessions {
+            command: SessionsCommand::List { dir },
+        } => return list_sessions(dir),
         Command::Schema { file } => return print_schema(file),
     };
     if result.outcome == Outcome::Error {
-        progress(format_args!("lakeija: {}", result.reason));
+        if jsonl() {
+            emit(&serde_json::json!({"event": "warning", "message": result.reason}));
+        } else {
+            progress(format_args!("lakeija: {}", result.reason));
+        }
     }
     // A reader that has gone away must not change the exit code.
     if let Ok(json) = serde_json::to_string(&result) {
         let _ = writeln!(io::stdout(), "{json}");
     }
     exit_code(result.outcome)
+}
+
+fn list_sessions(dir: Option<PathBuf>) -> ExitCode {
+    let (_, dirs) = environment();
+    let store = match sessions(&dirs) {
+        Ok(store) => store,
+        Err(reason) => {
+            progress(format_args!("lakeija: {reason}"));
+            return ExitCode::from(3);
+        }
+    };
+    let entries = match store.list() {
+        Ok(entries) => entries,
+        Err(error) => {
+            progress(format_args!("lakeija: {error}"));
+            return ExitCode::from(3);
+        }
+    };
+    let wanted = dir.map(|dir| std::fs::canonicalize(&dir).unwrap_or(dir));
+    for entry in entries {
+        match entry {
+            Ok(info) => {
+                if wanted.as_ref().is_some_and(|dir| *dir != info.project_dir) {
+                    continue;
+                }
+                if let Ok(json) = serde_json::to_string(&info)
+                    && writeln!(io::stdout(), "{json}").is_err()
+                {
+                    break;
+                }
+            }
+            Err(error) => progress(format_args!("lakeija: warning: skipped a session: {error}")),
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 fn print_schema(file: ConfigFile) -> ExitCode {
@@ -278,7 +362,7 @@ async fn run(brief: &str, project_dir: PathBuf) -> RunResult {
         Ok(session) => session,
         Err(error) => return not_started(error.to_string(), None),
     };
-    progress(format_args!("lakeija: session {}", session.info().id));
+    announce(&session.info().id);
     lakeija_agent::run_in(&mut *session, &model, settings, show).await
 }
 
@@ -293,7 +377,7 @@ async fn resume(id: &str, message: &str, project_dir: PathBuf) -> RunResult {
         Err(error) => return not_started(error.to_string(), None),
     };
     let id = session.info().id.clone();
-    progress(format_args!("lakeija: session {id}"));
+    announce(&id);
     let Setup { model, settings } = match setup(&env, &dirs, project_dir) {
         Ok(setup) => setup,
         Err(reason) => return not_started(reason, Some(id)),
@@ -314,13 +398,38 @@ fn not_started(reason: String, session: Option<String>) -> RunResult {
     }
 }
 
+fn announce(id: &str) {
+    if jsonl() {
+        emit(&serde_json::json!({"event": "session", "id": id}));
+    } else {
+        progress(format_args!("lakeija: session {id}"));
+    }
+}
+
 fn show(event: Event) {
+    if jsonl() {
+        let value = match event {
+            Event::ModelText(text) => serde_json::json!({"event": "model_text", "text": text}),
+            Event::Command(command) => serde_json::json!({"event": "command", "command": command}),
+            Event::CommandDone { exit_code } => {
+                serde_json::json!({"event": "command_done", "exit_code": exit_code})
+            }
+            Event::Warning(message) => serde_json::json!({"event": "warning", "message": message}),
+        };
+        emit(&value);
+        return;
+    }
     match event {
         Event::ModelText(text) => progress(format_args!("{}", text.trim_end())),
         Event::Command(command) => progress(format_args!("$ {}", command.trim_end())),
         Event::CommandDone { exit_code } => progress(format_args!("[exit {exit_code}]")),
         Event::Warning(warning) => progress(format_args!("lakeija: warning: {warning}")),
     }
+}
+
+/// One JSON line on stderr.
+fn emit(value: &serde_json::Value) {
+    let _ = writeln!(io::stderr(), "{value}");
 }
 
 /// One line on stderr. A closed stderr does not stop the run.
