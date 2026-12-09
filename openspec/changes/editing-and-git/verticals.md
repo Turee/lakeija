@@ -137,7 +137,7 @@ CI lifts the AppArmor userns restriction before the tests.
 - [ ] 5.2 `git commit`, `git checkout -b` and `git config user.name x` each exit non-zero, and every file of `.git` and the working tree is byte-for-byte unchanged
 - [ ] 5.3 A repository whose config defines a `!` alias and a filter driver, and `git -c 'alias.y=!...'`, cannot write a marker in the project or a host temp dir, cannot print a file outside the project, and leave the repository unchanged
 - [ ] 5.4 `ls-remote` over https fails without network, also with `-c protocol.allow=always`; `GIT_DIR` and `GIT_EXTERNAL_DIFF` exported in the shell do not reach git
-- [ ] 5.5 A worktree project (`.git` is a file) lists its commits; a non-repository gives git's `not a git repository` with exit 128; a working directory outside `/work` exits 128 with the design's message
+- [ ] 5.5 A worktree project (`.git` is a file) lists its commits; a `.git` file pointing at a directory outside the project that holds no `HEAD` gets nothing bound: a `secret` file in it stays unreadable through `git diff --no-index`, and `git log` says `not a git repository`; a non-repository gives git's `not a git repository` with exit 128; a working directory outside `/work` exits 128 with the design's message
 - [ ] 5.6 With a missing `bwrap`, `git log` exits 126 with `git: not available on this host:` and the reason, and no git process runs; the same answer, naming Linux, is what a non-Linux build gives (a `cfg(not(target_os = "linux"))` test)
 - [ ] 5.7 A git command over the shell's timeout is killed, and the shell answers the next command
 - [ ] 5.8 `nix develop` provides `bwrap` on Linux, and the flake still evaluates for Darwin (`nix flake check --no-build` or `nix eval` of the Darwin dev shell); the CI workflow is green on the pushed branch with the git tests run, not skipped
@@ -160,6 +160,9 @@ reading history with git writes not allowed. The README covers:
 - the command;
 - what the jail allows and what it does not;
 - its requirements (Linux, bwrap, unprivileged user namespaces, the Ubuntu sysctl);
+- two limits: inside most containers (Docker's default seccomp, no userns) git answers 126;
+  and objects reached through `objects/info/alternates` outside the project are not bound, so
+  such a repository reads as incomplete;
 - the "Virtual files", "Ideas" and "Why" text, which no longer says git is only planned or that
   there are no host processes at all.
 
@@ -167,4 +170,4 @@ reading history with git writes not allowed. The README covers:
 
 - [ ] 6.1 The first request's system prompt names `git` for reading history and says git writes are not allowed
 - [ ] 6.2 A host command named `git` given by the embedding host replaces the run's own
-- [ ] 6.3 The README documents `git`, the jail's guarantees and limits and its requirements, and no longer says git is only planned
+- [ ] 6.3 The README documents `git`, the jail's guarantees, its requirements and its limits (containers answer 126, outside alternates are not bound), and no longer says git is only planned
