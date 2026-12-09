@@ -107,3 +107,10 @@ Not in this change:
   does. Task setups and checks need `bash`, `git` and coreutils on the host. CI has them.
 - Cost: a full run is 10 tasks x 2 arms x 3 repeats = 60 agent runs per model.
 - `.gitignore`: the default output directory.
+
+## Outcome
+
+Verticals 1-6 shipped in PR #52 (sub-issues #44-#49). Vertical 7, the first real run against a
+real model, was moved out of this change before the PR with the project orchestrator's approval
+(2026-12-09, design.md): it needs the operator's endpoint and models, and is tracked in #51. It
+has no spec of its own, so every delta of this change shipped.
