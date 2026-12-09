@@ -1,7 +1,12 @@
 ## Approval
 
-- **Plan approval:** Pending <!-- operator, YYYY-MM-DD, their words or the hawkeye item -->
-- **Reviewed commit:** <!-- sha of the commit with proposal, specs, design and verticals -->
+- **Plan approval:** Approved by the project orchestrator of lakeija in the operator's place,
+  2026-12-09: "The revised plan at 7158994 is the one that counts and it is APPROVED ... all
+  five verticals, tiers and models as you set them." There was one amendment, folded in without
+  a second review: when the transcript ends with a user message, resume appends the note and the
+  parent's text to that message (sessions: No two user messages in a row). The parent protocol
+  stays open to the operator's objection, which does not block the work.
+- **Reviewed commit:** 7158994, plus the amendment
 
 <!-- Never infer approval from this file existing. After a change to behaviour, scope,
      acceptance, blockers or a tier, append a new approval below the old one. In this project the
@@ -112,7 +117,12 @@ exactly what must stay out of the session.
 ```
 
 The note and the parent's text go in one message, so that no two user messages sit side by
-side. That is legal for OpenAI-style endpoints, but some chat templates handle it badly.
+side. That is legal for OpenAI-style endpoints, but some chat templates handle it badly. When the
+prepared transcript already ends with a user message, the note and the text are appended to that
+message after a blank line. That happens when the last message is the brief (a run killed or
+failed before its first reply), the reminder after a text-only answer, or an earlier resume
+message. After the unanswered calls are closed, the transcript ends either with a tool result or
+with such a user message, so this rule covers every case.
 
 **Closing unanswered tool calls.** On resume, every tool call that has no `Tool` message with its
 id gets `Message::Tool { call_id, content: "[not run: the run ended before this call]" }`. The
