@@ -1064,3 +1064,152 @@ fn the_help_describes_sessions_and_exit_codes() {
         "{help}"
     );
 }
+
+fn jsonl_lines(bytes: &[u8]) -> Vec<Value> {
+    text(bytes)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap_or_else(|e| panic!("{line:?}: {e}")))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_parent_following_a_run() {
+    let server = endpoint(vec![bash("ls"), bash("finish done ok")]).await;
+    let project = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let output = output(
+        lakeija_run(&server)
+            .env("XDG_STATE_HOME", state.path())
+            .current_dir(project.path())
+            .args(["--progress", "jsonl", "go"]),
+        "",
+    );
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let result = session_result(&output);
+    let lines = jsonl_lines(&output.stderr);
+    assert_eq!(lines[0]["event"], "session");
+    assert_eq!(lines[0]["id"], result["session"]);
+    let at = lines
+        .iter()
+        .position(|l| l["event"] == "command" && l["command"] == "ls");
+    let at = at.expect("a command event for ls");
+    assert_eq!(lines[at + 1]["event"], "command_done");
+    assert_eq!(lines[at + 1]["exit_code"], 0);
+}
+
+#[tokio::test]
+async fn jsonl_progress_on_errors_stays_json() {
+    let server = endpoint(vec![]).await;
+    let project = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    // A config error: no model configured.
+    let output = output(
+        bare_lakeija()
+            .env("XDG_STATE_HOME", state.path())
+            .current_dir(project.path())
+            .args(["run", "--progress", "jsonl", "go"]),
+        "",
+    );
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let lines = jsonl_lines(&output.stderr);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["event"], "warning");
+    assert_eq!(lines[0]["message"], result(&output)["reason"]);
+
+    // A session error.
+    let output = output_of_resume(&server, state.path(), project.path());
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let lines = jsonl_lines(&output.stderr);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["event"], "warning");
+}
+
+fn output_of_resume(server: &MockServer, state: &Path, project: &Path) -> Output {
+    output(
+        lakeija_resume(server, state).current_dir(project).args([
+            "--progress",
+            "jsonl",
+            "01990000-0000-7000-8000-000000000000",
+            "go",
+        ]),
+        "",
+    )
+}
+
+fn run_in_project(server: &MockServer, state: &Path, project: &Path) -> String {
+    let output = output(
+        lakeija_run(server)
+            .env("XDG_STATE_HOME", state)
+            .current_dir(project)
+            .arg("go"),
+        "",
+    );
+    session_result(&output)["session"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn sessions_list_two_projects() {
+    let server = endpoint(vec![
+        bash("finish done a"),
+        bash("finish done b1"),
+        bash("finish done b2"),
+    ])
+    .await;
+    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let state = tempfile::tempdir().unwrap();
+    run_in_project(&server, state.path(), a.path());
+    let b1 = run_in_project(&server, state.path(), b.path());
+    let b2 = run_in_project(&server, state.path(), b.path());
+
+    let output = output(
+        bare_lakeija()
+            .env("XDG_STATE_HOME", state.path())
+            .args(["sessions", "list", "--dir"])
+            .arg(b.path()),
+        "",
+    );
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let lines = jsonl_lines(&output.stdout);
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0]["id"], b2);
+    assert_eq!(lines[1]["id"], b1);
+    let project = std::fs::canonicalize(b.path()).unwrap();
+    for line in &lines {
+        assert_eq!(line["project_dir"], project.to_str().unwrap());
+        assert_eq!(line["outcome"], "done");
+    }
+}
+
+#[tokio::test]
+async fn sessions_list_skips_unreadable_and_handles_none() {
+    let state = tempfile::tempdir().unwrap();
+    let list = |state: &Path| {
+        output(
+            bare_lakeija()
+                .env("XDG_STATE_HOME", state)
+                .args(["sessions", "list"]),
+            "",
+        )
+    };
+    let none = list(state.path());
+    assert_eq!(none.status.code(), Some(0), "{none:?}");
+    assert!(none.stdout.is_empty() && none.stderr.is_empty(), "{none:?}");
+
+    let server = endpoint(vec![bash("finish done a")]).await;
+    let project = tempfile::tempdir().unwrap();
+    let id = run_in_project(&server, state.path(), project.path());
+    let bad = state
+        .path()
+        .join("lakeija/sessions/01990000-0000-7000-8000-000000000000");
+    std::fs::create_dir_all(&bad).unwrap();
+    std::fs::write(bad.join("meta.json"), "nope").unwrap();
+    let output = list(state.path());
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let lines = jsonl_lines(&output.stdout);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["id"], id.as_str());
+    assert!(text(&output.stderr).contains("warning"), "{output:?}");
+}
