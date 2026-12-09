@@ -20,7 +20,7 @@ measured runner. Every slice is tested with `ScriptedModel` only.
 | 4 | Baseline arm: jailed bash and the bridge | #47 | AFK | hard | adapter tests through the `Shell` port with bwrap; `run_suite` in both arms | 1, 3 | the jailed persistent bash, restarts, the command bridge, `--arm baseline` |
 | 5 | The ten tasks | #48 | AFK | medium | the task self-test in `cargo test` | 2 | ten fresh tasks with checks and solutions, self-test |
 | 6 | README: evals | #49 | AFK | easy | review against the shipped CLI | 4, 5 | an "Evals" section |
-| 7 | First real run | #50 | HITL | easy | needs human | 6 | a run against the operator's small and large model; the summary as the operator decides |
+| 7 | First real run (moved to #51) | #50 | HITL | easy | needs human | 6 | moved out of this change to #51 (scope change approved 2026-12-09) |
 
 ## 1. Shell seam in the agent <a id="v1-shell-seam-in-the-agent"></a>
 
@@ -177,6 +177,9 @@ It contains no endpoint, host name or key.
 - [x] 6.2 `cargo run -p lakeija-evals -- run --help` and `report --help` match the options the README names
 
 ## 7. First real run <a id="v7-first-real-run"></a>
+
+> **Moved out of this change** to #51, with the project orchestrator's approval of 2026-12-09
+> (design.md, Approval). #50 is closed as moved; its acceptance below is tracked on #51.
 
 - **Type:** HITL
 - **Tier:** easy. It is a command to run once the operator has given the endpoint.
