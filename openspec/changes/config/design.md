@@ -1,7 +1,11 @@
 ## Approval
 
-- **Plan approval:** Pending <!-- operator, YYYY-MM-DD, their words or the hawkeye item -->
-- **Reviewed commit:** <!-- sha of the commit with proposal, specs, design and verticals -->
+- **Plan approval:** Approved by the project orchestrator of lakeija in the operator's place
+  (operator's standing instruction, 2026-12-09), 2026-12-10: "approved with one amendment" -
+  drop the POSIX utility list from the shadowing rule (made in 825674b); defaults of 20 M tokens
+  and 4 h and a single home `model` confirmed; `git` stays reserved in a plain constant, since
+  how git is provided is still with the operator.
+- **Reviewed commit:** 825674b (review of 212819c plus the amendment)
 
 <!-- Never infer approval from this file existing. After a change to behaviour, scope,
      acceptance, blockers or a tier, append a new approval below the old one. In this project the
