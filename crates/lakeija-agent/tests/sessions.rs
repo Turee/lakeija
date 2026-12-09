@@ -38,6 +38,7 @@ fn result(outcome: Outcome, reason: &str, turns: u32, input: u64, output: u64) -
             input_tokens: input,
             output_tokens: output,
         },
+        session: None,
         transcript: Vec::new(),
     }
 }

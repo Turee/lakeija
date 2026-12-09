@@ -181,6 +181,7 @@ fn not_started(reason: String) -> RunResult {
         reason,
         turns: 0,
         usage: Usage::default(),
+        session: None,
         transcript: Vec::new(),
     }
 }
@@ -190,6 +191,7 @@ fn show(event: Event) {
         Event::ModelText(text) => progress(format_args!("{}", text.trim_end())),
         Event::Command(command) => progress(format_args!("$ {}", command.trim_end())),
         Event::CommandDone { exit_code } => progress(format_args!("[exit {exit_code}]")),
+        Event::Warning(warning) => progress(format_args!("lakeija: warning: {warning}")),
     }
 }
 

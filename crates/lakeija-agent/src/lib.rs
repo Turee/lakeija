@@ -25,7 +25,7 @@ pub mod shell;
 
 pub use agent::{
     DEFAULT_MAX_TOKENS, DEFAULT_MAX_TURNS, DEFAULT_MAX_WALL_TIME, Event, Outcome, RunResult,
-    RunSettings, ShellOptions, run,
+    RunSettings, ShellOptions, resume, run, run_in,
 };
 pub use apply_patch::ApplyPatch;
 pub use commands::{RegisteredCommand, shadowed};
