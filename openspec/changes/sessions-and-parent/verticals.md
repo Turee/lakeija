@@ -57,7 +57,7 @@ or `arguments_raw`).
 - **Verified with:** loop tests in `lakeija-agent` with `ScriptedModel` and the real `BashkitShell` over a temp project, mostly on `MemorySessions`, one on `FileSessions`
 - **Blocked by:** 1
 - **Issue:** TBD
-- **Specs:** agent-loop: Run in a session; Resume a session. sessions: Session storage is a port (loop half); No config in a session (library half); One project per session; Closing unanswered tool calls; Resuming a transcript
+- **Specs:** agent-loop: Run in a session; Resume a session. sessions: Session storage is a port (loop half); No config in a session (library half); One project per session; Closing unanswered tool calls; Resuming a transcript; No two user messages in a row
 - **Human step:** None
 
 `run`, `run_in` and `resume` share one driver, which records the start, each message and the end

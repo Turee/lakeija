@@ -166,6 +166,23 @@ parent's text. The system prompt SHALL be replaced by the one the current settin
 - **WHEN** the session of "Calls after finish" is resumed with `8080`
 - **THEN** after the closed call comes one user message holding the resume note and `8080`
 
+### Requirement: No two user messages in a row
+
+When the transcript to resume ends with a user message (the brief, the reminder after a
+text-only answer, or an earlier resume message, as when a run failed or was killed right after
+it), resuming SHALL append the note and the parent's text to that message, after a blank line,
+instead of adding a second user message.
+
+#### Scenario: Killed right after the brief
+
+- **WHEN** a session whose transcript is the system prompt and the brief `fix the typo` is resumed with `go on`
+- **THEN** the first request holds exactly two messages: the system prompt, and one user message holding `fix the typo`, then the resume note and `go on`
+
+#### Scenario: After the reminder
+
+- **WHEN** a session ended `budget_exhausted` right after a text-only answer, so its last message is the reminder, and it is resumed with `continue`
+- **THEN** the reminder and `continue` are in one user message, and no two user messages are adjacent in the request
+
 #### Scenario: The brief stays
 
 - **WHEN** a session is resumed and the model runs `cat /task/brief.md`
