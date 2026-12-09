@@ -121,12 +121,12 @@ the bridge of D3. It gives the baseline's description to the prompt. A setup fai
 
 **Acceptance:**
 
-- [ ] 4.1 Every scenario of The baseline arm, What the baseline may do, What the baseline may not do, Baseline state persists, A lost baseline shell restarts, The command bridge, and finish through the bridge has a passing test
-- [ ] 4.2 After a timeout restart and after an `exit 3`, no process of the old jail is left (checked by pid)
-- [ ] 4.3 A model command that writes 1 MB to stdout comes back cut to the output budget, like the lakeija arm's
-- [ ] 4.4 `git log --oneline` through the bridge in the baseline prints the setup's commits
-- [ ] 4.5 Every scenario of The baseline never runs unjailed has a passing test, with a `bwrap` that fails; a jail that fails in one attempt makes that attempt a `harness_error`
-- [ ] 4.6 A two-arm `run_suite` over the test tasks with scripted models passes in both arms, and their records differ only in arm, timings and the shell description seen in the transcript
+- [x] 4.1 Every scenario of The baseline arm, What the baseline may do, What the baseline may not do, Baseline state persists, A lost baseline shell restarts, The command bridge, and finish through the bridge has a passing test
+- [x] 4.2 After a timeout restart and after an `exit 3`, no process of the old jail is left (checked by pid)
+- [x] 4.3 A model command that writes 1 MB to stdout comes back cut to the output budget, like the lakeija arm's
+- [x] 4.4 `git log --oneline` through the bridge in the baseline prints the setup's commits
+- [x] 4.5 Every scenario of The baseline never runs unjailed has a passing test, with a `bwrap` that fails; a jail that fails in one attempt makes that attempt a `harness_error`
+- [x] 4.6 A two-arm `run_suite` over the test tasks with scripted models passes in both arms, and their records differ only in arm, timings and the shell description seen in the transcript
 - [ ] 4.7 The CI workflow is green on the pushed branch with the baseline tests run, not skipped
 
 ## 5. The ten tasks <a id="v5-the-ten-tasks"></a>
@@ -173,8 +173,8 @@ It contains no endpoint, host name or key.
 
 **Acceptance:**
 
-- [ ] 6.1 The README has an "Evals" section that covers the points above
-- [ ] 6.2 `cargo run -p lakeija-evals -- run --help` and `report --help` match the options the README names
+- [x] 6.1 The README has an "Evals" section that covers the points above
+- [x] 6.2 `cargo run -p lakeija-evals -- run --help` and `report --help` match the options the README names
 
 ## 7. First real run <a id="v7-first-real-run"></a>
 
