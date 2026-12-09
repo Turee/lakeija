@@ -7,11 +7,15 @@
 //! The model gets one tool, `bash`, and that bash is [`shell::Shell`]: a
 //! virtual shell over the project directory, in-process. The model itself is
 //! reached through [`model::ModelClient`].
+//!
+//! A run may also have [`RegisteredCommand`]s: project commands the model
+//! calls by name, which run as real processes on the host.
 
 #![deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)]
 
 mod agent;
 mod budget;
+mod commands;
 mod finish;
 pub mod model;
 pub mod shell;
@@ -20,3 +24,4 @@ pub use agent::{
     DEFAULT_MAX_TOKENS, DEFAULT_MAX_TURNS, DEFAULT_MAX_WALL_TIME, Event, Outcome, RunResult,
     RunSettings, ShellOptions, run,
 };
+pub use commands::{RegisteredCommand, shadowed};

@@ -9,6 +9,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::budget::BudgetMeter;
+use crate::commands::{HostProcess, RegisteredCommand, prompt_listing, shadowing};
 use crate::finish::{Finish, FinishSlot};
 use crate::model::{
     Message, ModelClient, ModelRequest, ToolArguments, ToolCall, ToolDefinition, Usage,
@@ -30,16 +31,27 @@ pub const DEFAULT_MAX_WALL_TIME: Duration = Duration::from_secs(4 * 60 * 60);
 /// The name of the one tool the model gets.
 const BASH: &str = "bash";
 
-const SYSTEM_PROMPT: &str = "\
+/// The system prompt of a run with `commands` registered.
+fn system_prompt(commands: &[RegisteredCommand]) -> String {
+    let host = if commands.is_empty() {
+        "There is no network and no host process: only the shell's own commands run."
+    } else {
+        "There is no network. No host process runs, except the project commands below."
+    };
+    format!(
+        "\
 You are a coding agent. You work through one tool, `bash`: a virtual bash on the project at /work.
 
 - Your brief, the task to do, is in /task/brief.md (read-only).
 - Your budgets, and what is left of them, are in /task/budget (read-only).
-- There is no network and no host process: only the shell's own commands run.
+- {host}
 - .git is read-only and git writes are not allowed.
 - End the run with `finish <done|ask|failed> <reason>`: `done` when the task is complete, `ask` \
 when you need an answer from whoever gave you the task (the reason is your question), `failed` \
-when you cannot do it. Nothing else ends the run.";
+when you cannot do it. Nothing else ends the run.{}",
+        prompt_listing(commands)
+    )
+}
 
 const REMINDER: &str = "\
 Your answer called no tool. Work through the `bash` tool, and end the run by running \
@@ -84,6 +96,10 @@ pub struct ShellOptions {
     /// Commands the host provides. `finish` is the run's own and replaces a
     /// host command of that name.
     pub host_commands: Vec<Arc<dyn HostCommand>>,
+    /// Project commands the model calls by name, run as host processes. A
+    /// name that shadows another ([`crate::shadowed`]) ends the run with
+    /// [`Outcome::Error`] before the first request.
+    pub commands: Vec<RegisteredCommand>,
 }
 
 impl Default for ShellOptions {
@@ -92,6 +108,7 @@ impl Default for ShellOptions {
             timeout: DEFAULT_TIMEOUT,
             output_budget: DEFAULT_OUTPUT_BUDGET,
             host_commands: Vec::new(),
+            commands: Vec::new(),
         }
     }
 }
@@ -141,7 +158,7 @@ pub struct RunResult {
 /// Run the agent on `brief` until it ends, reporting progress to `on_event`.
 ///
 /// Never fails: whatever goes wrong comes back as [`Outcome::Error`]. Prints
-/// nothing. Needs a tokio runtime with timers enabled.
+/// nothing. Needs a tokio runtime with timers and I/O enabled.
 pub async fn run(
     brief: &str,
     model: &dyn ModelClient,
@@ -150,7 +167,22 @@ pub async fn run(
 ) -> RunResult {
     let finish = FinishSlot::default();
     let meter = BudgetMeter::new(&settings);
-    let mut host_commands = settings.shell.host_commands;
+    let commands = settings.shell.commands;
+    let shadows = shadowing(&commands);
+    let root = std::fs::canonicalize(&settings.project_dir)
+        .unwrap_or_else(|_| settings.project_dir.clone());
+    let mut host_commands: Vec<Arc<dyn HostCommand>> = commands
+        .iter()
+        .map(|command| {
+            Arc::new(HostProcess::new(
+                command.clone(),
+                root.clone(),
+                settings.shell.timeout,
+                settings.shell.output_budget,
+            )) as Arc<dyn HostCommand>
+        })
+        .collect();
+    host_commands.extend(settings.shell.host_commands);
     // Last, so that it wins over a host command of the same name.
     host_commands.push(Arc::new(Finish::new(finish.clone())));
     let budget_file = {
@@ -168,7 +200,7 @@ pub async fn run(
 
     let mut request = ModelRequest {
         messages: vec![
-            Message::System(SYSTEM_PROMPT.into()),
+            Message::System(system_prompt(&commands)),
             Message::User(brief.into()),
         ],
         tools: vec![bash_tool()],
@@ -179,6 +211,9 @@ pub async fn run(
     // Dropped when the wall-time budget runs out, along with the model request
     // or the command in flight.
     let work = async {
+        if let Some(reason) = shadows {
+            return (Outcome::Error, reason);
+        }
         let mut shell = match BashkitShell::new(shell_settings).await {
             Ok(shell) => shell,
             Err(error) => return (Outcome::Error, error.to_string()),

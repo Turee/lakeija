@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 
 pub use self::bashkit_shell::BashkitShell;
+pub(crate) use self::bashkit_shell::provided_command_names;
 
 /// The default per-command timeout: 10 minutes.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -71,6 +72,37 @@ pub trait HostCommand: Send + Sync {
     /// Run the command with its arguments (without the name) and its stdin,
     /// if something was piped into it.
     async fn run(&self, args: &[String], stdin: Option<&str>) -> HostCommandOutput;
+
+    /// Run the command as [`run`](Self::run) does, knowing the shell's state
+    /// at the time of the call. The shell calls this one; by default it
+    /// ignores `ctx` and calls `run`.
+    async fn run_in(
+        &self,
+        ctx: HostContext<'_>,
+        args: &[String],
+        stdin: Option<&str>,
+    ) -> HostCommandOutput {
+        let _ = ctx;
+        self.run(args, stdin).await
+    }
+}
+
+/// The shell's state when a host command is called.
+#[derive(Debug, Clone, Copy)]
+pub struct HostContext<'a> {
+    cwd: &'a str,
+}
+
+impl<'a> HostContext<'a> {
+    /// The context of a call made in the virtual directory `cwd`.
+    pub fn new(cwd: &'a str) -> Self {
+        Self { cwd }
+    }
+
+    /// The shell's working directory, a virtual path such as `/work/src`.
+    pub fn cwd(&self) -> &'a str {
+        self.cwd
+    }
 }
 
 /// What a host command returns: its result, and whether the rest of the

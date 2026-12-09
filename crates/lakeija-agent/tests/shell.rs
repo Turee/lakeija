@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use lakeija_agent::shell::{
-    BashkitShell, CommandResult, HostCommand, HostCommandOutput, Shell, ShellSettings,
+    BashkitShell, CommandResult, HostCommand, HostCommandOutput, HostContext, Shell, ShellSettings,
 };
 use tempfile::TempDir;
 
@@ -334,6 +334,110 @@ async fn other_dot_git_names_are_writable() {
     assert!(fx.project.join(".gitignore").exists());
 }
 
+// Requirement: lakeija.json is read-only
+
+const PROJECT_CONFIG: &str = "{\"commands\": {}}\n";
+
+fn with_project_config(project: &Path) {
+    fs::write(project.join("lakeija.json"), PROJECT_CONFIG).unwrap();
+}
+
+fn assert_project_config_unchanged(project: &Path) {
+    assert_eq!(
+        fs::read_to_string(project.join("lakeija.json")).unwrap(),
+        PROJECT_CONFIG
+    );
+}
+
+#[tokio::test]
+async fn writing_lakeija_json_fails() {
+    let fx = fixture();
+    with_project_config(&fx.project);
+    let mut shell = shell(&fx.project).await;
+    for command in [
+        "echo '{}' > lakeija.json",
+        "rm lakeija.json",
+        "mv lakeija.json x",
+    ] {
+        let result = shell.run(command).await;
+        assert_read_only_error(&result);
+    }
+    assert_project_config_unchanged(&fx.project);
+}
+
+#[tokio::test]
+async fn lakeija_json_cannot_be_changed_in_any_way() {
+    let fx = fixture();
+    with_project_config(&fx.project);
+    std::os::unix::fs::symlink("lakeija.json", fx.project.join("configlink")).unwrap();
+    let before = fs::metadata(fx.project.join("lakeija.json"))
+        .unwrap()
+        .permissions();
+    let mut shell = shell(&fx.project).await;
+    shell.run("echo '{}' > n && mkdir -p src").await;
+    for command in [
+        "echo x >> lakeija.json",
+        "echo x | tee lakeija.json",
+        "sed -i s/commands/x/ lakeija.json",
+        "cp n lakeija.json",
+        "mv n lakeija.json",
+        "chmod 777 lakeija.json",
+        "touch lakeija.json",
+        "cd src && echo x > ../lakeija.json",
+        "cd /work && echo x >> ./src/../lakeija.json",
+        "echo x > LAKEIJA.JSON",
+        "ln -s lakeija.json l && echo x >> l",
+        "echo x >> configlink",
+        "echo x > configlink",
+        "cp n configlink",
+        "chmod 777 configlink",
+        "ln -s . d && echo x >> d/lakeija.json",
+    ] {
+        let result = shell.run(command).await;
+        assert_ne!(result.exit_code, 0, "{command}: {result:?}");
+    }
+    shell.run("rm -f lakeija.json; rm -rf lakeija.json").await;
+    assert_project_config_unchanged(&fx.project);
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions();
+    assert_eq!(mode(&fx.project.join("lakeija.json")), before);
+}
+
+#[tokio::test]
+async fn creating_lakeija_json_fails() {
+    let fx = fixture();
+    let mut shell = shell(&fx.project).await;
+    for command in [
+        "echo '{}' > lakeija.json",
+        "mkdir lakeija.json",
+        "echo '{}' > n && mv n lakeija.json",
+        "cp README.md lakeija.json",
+    ] {
+        let result = shell.run(command).await;
+        assert_ne!(result.exit_code, 0, "{command}: {result:?}");
+    }
+    assert!(!fx.project.join("lakeija.json").exists());
+}
+
+#[tokio::test]
+async fn reading_lakeija_json_works() {
+    let fx = fixture();
+    with_project_config(&fx.project);
+    let mut shell = shell(&fx.project).await;
+    let result = shell.run("cat lakeija.json").await;
+    assert_eq!(result.stdout, PROJECT_CONFIG, "{result:?}");
+}
+
+#[tokio::test]
+async fn lakeija_json_below_the_root_is_writable() {
+    let fx = fixture();
+    let mut shell = shell(&fx.project).await;
+    let result = shell
+        .run("mkdir -p sub && echo x > sub/lakeija.json && echo y > lakeija.json.bak")
+        .await;
+    assert_eq!(result.exit_code, 0, "{result:?}");
+    assert!(fx.project.join("sub").join("lakeija.json").exists());
+}
+
 // Requirement: The brief at /task/brief.md
 
 #[tokio::test]
@@ -480,6 +584,25 @@ async fn host_programs_do_not_run() {
     assert!(!marker.exists());
 }
 
+/// With no registered commands nothing reaches the host. `exec /bin/ls`
+/// exits 0, but runs the shell's own `ls` on the virtual file system.
+#[tokio::test]
+async fn no_other_way_to_the_host() {
+    let fx = fixture();
+    let marker = fx.project.join("ran");
+    let mut shell = shell(&fx.project).await;
+    let result = shell.run("bash -c 'cargo --version'").await;
+    assert_ne!(result.exit_code, 0, "{result:?}");
+    for command in [
+        format!("bash -c 'touch {}'", marker.display()),
+        format!("exec /usr/bin/touch {}", marker.display()),
+        format!("exec /usr/bin/env touch {}", marker.display()),
+    ] {
+        shell.run(&command).await;
+    }
+    assert!(!marker.exists());
+}
+
 // Requirement: Output cut to a budget
 
 #[tokio::test]
@@ -583,6 +706,52 @@ async fn a_host_command_can_end_the_script() {
     let result = shell.run("echo before; stop; echo after").await;
     assert_eq!(result.stdout, "before\nstopping\n", "{result:?}");
     assert_eq!(shell.run("echo next").await.stdout, "next\n");
+}
+
+// Requirement: Host commands know the working directory
+
+/// Reports the shell's working directory it was called in.
+struct Where;
+
+#[async_trait]
+impl HostCommand for Where {
+    fn name(&self) -> &str {
+        "where"
+    }
+
+    async fn run(&self, _: &[String], _: Option<&str>) -> HostCommandOutput {
+        CommandResult::ok("no context\n").into()
+    }
+
+    async fn run_in(
+        &self,
+        ctx: HostContext<'_>,
+        _: &[String],
+        _: Option<&str>,
+    ) -> HostCommandOutput {
+        CommandResult::ok(format!("{}\n", ctx.cwd())).into()
+    }
+}
+
+#[tokio::test]
+async fn a_host_command_after_cd() {
+    let fx = fixture();
+    fs::create_dir(fx.project.join("src")).unwrap();
+    let mut settings = ShellSettings::new(&fx.project, "brief");
+    settings.host_commands = vec![Arc::new(Where)];
+    let mut shell = shell_with(settings).await;
+    assert_eq!(shell.run("where").await.stdout, "/work\n");
+    assert_eq!(shell.run("cd src && where").await.stdout, "/work/src\n");
+    assert_eq!(shell.run("where").await.stdout, "/work/src\n");
+}
+
+#[tokio::test]
+async fn existing_host_commands_need_no_context() {
+    // `Probe` implements only `run`: the default `run_in` calls it.
+    let fx = fixture();
+    let mut shell = shell_with_probes(&fx.project).await;
+    let result = shell.run("cd /tmp && probe a").await;
+    assert_eq!(result.stdout, "args=a stdin=<none>\n", "{result:?}");
 }
 
 // Setup errors
