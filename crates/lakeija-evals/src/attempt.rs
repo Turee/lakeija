@@ -8,10 +8,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use lakeija_agent::model::ModelClient;
+use lakeija_agent::shell::ShellFactory;
 use lakeija_agent::{Outcome, RegisteredCommand, RunSettings, shadowed};
 use lakeija_config::Dirs;
 use serde::{Deserialize, Serialize};
 
+use crate::baseline::BaselineFactory;
 use crate::measure::{CommandFailure, PatchLog, RecordingPatch, command_stats};
 use crate::task::{Expect, Task};
 
@@ -21,7 +23,8 @@ use crate::task::{Expect, Task};
 pub enum Arm {
     /// lakeija's virtual shell, as `lakeija run` has it.
     Lakeija,
-    /// A real bash in a jail. Not built yet.
+    /// A real bash in a bubblewrap jail, with lakeija's own commands
+    /// bridged in: see [`crate::baseline`].
     Baseline,
 }
 
@@ -327,9 +330,6 @@ async fn work(
     record: &mut Record,
     transcript: &mut Vec<lakeija_agent::model::Message>,
 ) -> Result<(), String> {
-    if arm == Arm::Baseline {
-        return Err("the baseline arm is not built yet".into());
-    }
     let root = tempfile::Builder::new()
         .prefix("lakeija-eval-")
         .tempdir()
@@ -420,6 +420,15 @@ async fn work_in(
         Arc::new(RecordingPatch::new("apply_patch", patches.clone())),
     ];
 
+    let baseline = (arm == Arm::Baseline).then(|| {
+        Arc::new(BaselineFactory::from_path(
+            plan.env.get("PATH").map(std::ffi::OsStr::new),
+        ))
+    });
+    settings.shell.shell = baseline
+        .clone()
+        .map(|factory| factory as Arc<dyn ShellFactory>);
+
     let client = models.client(&task.name, arm, number);
     let started = Instant::now();
     let result = lakeija_agent::run(&brief, &*client, settings, |_| {}).await;
@@ -440,6 +449,10 @@ async fn work_in(
     record.patch_failures = patch.failures;
     record.patch_recoveries = patch.recoveries;
     record.patch_failure_lines = patch.failure_lines;
+    // Never a model's failure: the attempt did not get the shell it is about.
+    if let Some(failure) = baseline.and_then(|factory| factory.failure()) {
+        return Err(format!("the baseline's jail failed: {failure}"));
+    }
 
     let out = run_script(
         &task.check(),

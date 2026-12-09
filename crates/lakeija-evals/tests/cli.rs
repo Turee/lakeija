@@ -101,7 +101,8 @@ async fn a_harness_error_makes_the_exit_code_1() {
     .await;
     assert_eq!(ran.code, 1);
     assert!(ran.stderr.contains("boom on stderr"), "{}", ran.stderr);
-    assert_eq!(lines(out.path()).len(), 2);
+    // Two tasks in both arms, the default.
+    assert_eq!(lines(out.path()).len(), 4);
 }
 
 #[tokio::test]
@@ -125,7 +126,8 @@ async fn failing_attempts_still_exit_0() {
     )
     .await;
     assert_eq!(ran.code, 0);
-    assert!(ran.stdout.contains("0 of 1"), "{}", ran.stdout);
+    // One task in both arms, the default.
+    assert!(ran.stdout.contains("0 of 2"), "{}", ran.stdout);
 }
 
 #[tokio::test]
@@ -320,20 +322,97 @@ fn a_malformed_task_stops_the_run() {
 }
 
 #[test]
-fn the_baseline_is_refused_until_it_is_built() {
+fn no_jail_on_this_host() {
+    let (_bin, path) = common::failing_bwrap();
     let tasks = fixtures();
-    let output = binary(
+    let out = tempfile::tempdir().unwrap();
+    let out_dir = out.path().join("o");
+    let path = path.to_str().unwrap();
+    let mut env = FAKE_MODEL.to_vec();
+    env.push(("PATH", path));
+    for arms in [&["--arm", "baseline"][..], &[]] {
+        let mut args = vec![
+            "run",
+            "--tasks",
+            tasks.to_str().unwrap(),
+            "--task",
+            "git-task",
+            "--out",
+            out_dir.to_str().unwrap(),
+        ];
+        args.extend_from_slice(arms);
+        let output = binary(&args, &env);
+        assert_eq!(output.status.code(), Some(2), "{arms:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("bwrap: setting up uid map: Permission denied"),
+            "{stderr}"
+        );
+        assert!(!out_dir.exists(), "no attempt may have started");
+    }
+}
+
+#[tokio::test]
+async fn the_lakeija_arm_alone_needs_no_jail() {
+    let (_bin, path) = common::failing_bwrap();
+    let out = tempfile::tempdir().unwrap();
+    let scripts = Scripts::new("small", |task, _, _| solve(task));
+    let tasks = fixtures();
+    let args: Vec<String> = [
+        "run",
+        "--tasks",
+        tasks.to_str().unwrap(),
+        "--task",
+        "a-task",
+        "--arm",
+        "lakeija",
+        "--repeat",
+        "1",
+        "--out",
+        out.path().to_str().unwrap(),
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect();
+    let mut env = env_with_model();
+    env.insert("PATH".into(), path.to_string_lossy().into_owned());
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let models = scripts.clone();
+    let build = move |_: &lakeija_config::ModelSettings| Ok(models.clone() as Arc<dyn ModelSource>);
+    let code = run_cli(&args, &env, &build, &mut stdout, &mut stderr).await;
+    assert_eq!(code, 0, "{}", String::from_utf8_lossy(&stderr));
+    let lines = lines(out.path());
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["pass"], true);
+}
+
+#[tokio::test]
+async fn both_arms_run_by_default() {
+    let out = tempfile::tempdir().unwrap();
+    let scripts = Scripts::new("small", |task, _, _| solve(task));
+    let tasks = fixtures();
+    let ran = cli(
         &[
             "run",
             "--tasks",
             tasks.to_str().unwrap(),
-            "--arm",
-            "baseline",
+            "--task",
+            "a-task",
+            "--repeat",
+            "1",
+            "--out",
+            out.path().to_str().unwrap(),
         ],
-        &FAKE_MODEL,
-    );
-    assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("not built yet"));
+        &scripts,
+    )
+    .await;
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let arms: Vec<String> = lines(out.path())
+        .iter()
+        .map(|line| line["arm"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(arms, ["lakeija", "baseline"]);
+    assert!(ran.stdout.contains("baseline"), "{}", ran.stdout);
 }
 
 #[test]

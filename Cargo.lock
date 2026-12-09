@@ -1374,6 +1374,7 @@ dependencies = [
  "clap",
  "lakeija-agent",
  "lakeija-config",
+ "libc",
  "serde",
  "serde_json",
  "tempfile",
