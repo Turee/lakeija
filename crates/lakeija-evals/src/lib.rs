@@ -8,6 +8,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)]
 
 pub mod attempt;
+pub mod baseline;
 pub mod cli;
 pub mod measure;
 pub mod suite;
@@ -15,5 +16,6 @@ pub mod summary;
 pub mod task;
 
 pub use attempt::{Arm, FixedModel, ModelSource, Plan, Record};
+pub use baseline::{BaselineFactory, BaselineShell};
 pub use suite::run_suite;
 pub use task::{Expect, Task, TaskBudgets, load_task, load_tasks, prove_task};

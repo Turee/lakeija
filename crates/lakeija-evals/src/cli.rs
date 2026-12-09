@@ -12,6 +12,7 @@ use lakeija_agent::shadowed;
 use lakeija_config::{Dirs, ModelSettings};
 
 use crate::attempt::{Arm, ModelSource, Plan};
+use crate::baseline::BaselineFactory;
 use crate::suite::run_suite;
 use crate::summary::{HostEntry, RunInfo, Summary, read_results, write_summary};
 use crate::task::load_tasks;
@@ -62,7 +63,8 @@ struct RunArgs {
     /// Run only this task; repeatable.
     #[arg(long, value_name = "NAME")]
     task: Vec<String>,
-    /// Run only this arm; repeatable. Default: every arm there is.
+    /// Run only this arm; repeatable. Default: both. The baseline needs
+    /// bubblewrap (bwrap) and user namespaces, and never runs without them.
     #[arg(long, value_enum)]
     arm: Vec<Arm>,
     /// Attempts per task and arm.
@@ -127,14 +129,16 @@ pub async fn run_cli(
         2
     };
     let arms = if args.arm.is_empty() {
-        // The baseline joins the default when it is built.
-        vec![Arm::Lakeija]
+        vec![Arm::Lakeija, Arm::Baseline]
     } else {
-        args.arm.clone()
+        let mut arms = Vec::new();
+        for arm in &args.arm {
+            if !arms.contains(arm) {
+                arms.push(*arm);
+            }
+        }
+        arms
     };
-    if arms.contains(&Arm::Baseline) {
-        return fail("the baseline arm is not built yet".into());
-    }
 
     let dirs = Dirs::from_env(env);
     // A scratch directory with no lakeija.json: the model is the home config's
@@ -173,6 +177,18 @@ pub async fn run_cli(
         .into_iter()
         .filter(|task| args.task.is_empty() || args.task.contains(&task.name))
         .collect();
+
+    // The baseline never runs unjailed: without a jail on this host, no
+    // attempt of either arm runs.
+    if arms.contains(&Arm::Baseline) {
+        let factory = BaselineFactory::from_path(env.get("PATH").map(std::ffi::OsStr::new));
+        if let Err(reason) = factory.probe().await {
+            return fail(format!(
+                "the baseline arm needs a bubblewrap jail, and this host cannot set one up: \
+                 {reason} (run only the lakeija arm with `--arm lakeija`)"
+            ));
+        }
+    }
 
     let out_dir = args
         .out

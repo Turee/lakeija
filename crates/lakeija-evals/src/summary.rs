@@ -24,14 +24,6 @@ pub struct HostTools {
     pub bwrap: String,
 }
 
-/// The directories on the baseline jail's `PATH` that exist on this host.
-const JAIL_PATH: [&str; 4] = [
-    "/usr/bin",
-    "/bin",
-    "/run/current-system/sw/bin",
-    "/nix/var/nix/profiles/default/bin",
-];
-
 fn first_line_of(program: &str) -> Option<String> {
     let out = std::process::Command::new(program)
         .arg("--version")
@@ -48,11 +40,10 @@ fn first_line_of(program: &str) -> Option<String> {
 impl HostTools {
     /// Look at this host.
     pub fn detect() -> Self {
-        let on_path = |name: &str| {
-            JAIL_PATH
-                .iter()
-                .any(|dir| Path::new(dir).join(name).exists())
-        };
+        // The jail sees these host directories at the same paths; its
+        // bridge directory holds only lakeija's own commands.
+        let path = crate::baseline::system_path();
+        let on_path = |name: &str| path.iter().any(|dir| dir.join(name).exists());
         Self {
             bash: first_line_of("bash").unwrap_or_else(|| "not found".into()),
             python3: on_path("python3"),

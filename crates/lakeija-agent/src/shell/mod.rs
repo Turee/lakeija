@@ -273,6 +273,17 @@ impl TaskFile {
             content: Arc::new(content),
         }
     }
+
+    /// The file's name in `/task`.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The file's content as of now, for a shell that writes `/task` out
+    /// before each command instead of computing it on each read.
+    pub fn content(&self) -> String {
+        (self.content)()
+    }
 }
 
 impl ShellSettings {
