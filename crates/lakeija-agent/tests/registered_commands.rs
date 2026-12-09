@@ -390,7 +390,7 @@ async fn the_prompt_lists_the_commands() {
     assert!(prompt.contains("project directory"), "{prompt}");
     assert!(prompt.contains("Extra arguments"), "{prompt}");
     assert!(
-        prompt.contains("No host process runs, except the project commands below."),
+        prompt.contains("No host process runs, except `git` and the project commands below."),
         "{prompt}"
     );
 }

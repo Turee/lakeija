@@ -12,6 +12,7 @@ use crate::apply_patch::ApplyPatch;
 use crate::budget::BudgetMeter;
 use crate::commands::{HostProcess, RegisteredCommand, prompt_listing, shadowing};
 use crate::finish::{Finish, FinishSlot};
+use crate::git::GitCommand;
 use crate::model::{
     Message, ModelClient, ModelRequest, ToolArguments, ToolCall, ToolDefinition, Usage,
 };
@@ -35,9 +36,9 @@ const BASH: &str = "bash";
 /// The system prompt of a run with `commands` registered.
 fn system_prompt(commands: &[RegisteredCommand]) -> String {
     let host = if commands.is_empty() {
-        "There is no network and no host process: only the shell's own commands run."
+        "There is no network and no host process, except `git`."
     } else {
-        "There is no network. No host process runs, except the project commands below."
+        "There is no network. No host process runs, except `git` and the project commands below."
     };
     format!(
         "\
@@ -51,11 +52,14 @@ nothing. Hunks are found by their context lines. Example:
 apply-patch <<'EOF'
 *** Begin Patch
 *** Update File: src/main.rs
+@@ fn main
+ context line
 -old line
 +new line
 *** End Patch
 EOF
-- .git is read-only and git writes are not allowed.
+- `git` is the real git, for reading history (log, diff, show, blame, status). `.git` is \
+read-only and git writes are not allowed.
 - End the run with `finish <done|ask|failed> <reason>`: `done` when the task is complete, `ask` \
 when you need an answer from whoever gave you the task (the reason is your question), `failed` \
 when you cannot do it. Nothing else ends the run.{}",
@@ -186,6 +190,7 @@ pub async fn run(
     let mut host_commands: Vec<Arc<dyn HostCommand>> = vec![
         Arc::new(ApplyPatch::new("apply-patch")),
         Arc::new(ApplyPatch::new("apply_patch")),
+        Arc::new(GitCommand::new(&settings.project_dir)),
     ];
     host_commands.extend(commands.iter().map(|command| {
         Arc::new(HostProcess::new(

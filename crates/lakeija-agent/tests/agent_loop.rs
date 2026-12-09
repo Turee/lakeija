@@ -224,6 +224,10 @@ async fn first_request() {
         "apply-patch",
         "*** Begin Patch",
         "*** End Patch",
+        "@@ ",
+        "except `git`",
+        "reading history",
+        "git writes are not allowed",
     ] {
         assert!(system.contains(part), "no {part:?} in: {system}");
     }
@@ -539,4 +543,42 @@ async fn a_run_can_be_spawned_on_another_thread() {
 
     let json: Value = serde_json::to_value(result).unwrap();
     assert_eq!(json.as_object().unwrap().len(), 4);
+}
+
+struct FakeGit;
+
+#[async_trait]
+impl HostCommand for FakeGit {
+    fn name(&self) -> &str {
+        "git"
+    }
+
+    async fn run(&self, _: &[String], _: Option<&str>) -> HostCommandOutput {
+        CommandResult::ok("host git\n").into()
+    }
+}
+
+#[tokio::test]
+async fn a_host_git_replaces_the_runs() {
+    let dir = project();
+    let model = ScriptedModel::new([bash("git log"), bash("finish done ok")]);
+    let mut settings = RunSettings::new(dir.path());
+    settings.shell.host_commands.push(Arc::new(FakeGit));
+    run("brief", &model, settings, |_| {}).await;
+
+    let requests = model.requests();
+    assert!(last_tool_result(&requests[1]).contains("host git"));
+}
+
+#[tokio::test]
+async fn the_run_has_a_git_command() {
+    // Whatever the host can do, `git` is registered: it answers, it is not
+    // "command not found" (127).
+    let dir = project();
+    let model = ScriptedModel::new([bash("git --version"), bash("finish done ok")]);
+    run_in(dir.path(), &model).await;
+
+    let requests = model.requests();
+    let seen = last_tool_result(&requests[1]);
+    assert!(!seen.contains("[exit 127]"), "{seen}");
 }
