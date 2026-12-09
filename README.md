@@ -13,8 +13,9 @@ typed outcome. It exists to show that the pieces fit before anything is added on
 Coding agents are often run as a subagent: a parent program hands over a task, waits, and reads
 back what happened. For that job the agent needs to be small and predictable. lakeija gives the
 model exactly one tool, `bash`, and that bash is virtual. It runs in-process over a project
-directory that is mounted at `/work`, with no network and no host processes, so a model that
-goes wrong can edit the project but cannot reach the machine around it.
+directory that is mounted at `/work`, with no network. The shell starts no host process, so a
+model that goes wrong can edit the project but cannot reach the machine around it. The exception
+is the [commands you register](#registered-commands): those are real processes with your rights.
 
 Text work such as reading, searching, and editing files runs inside that virtual shell. A
 parent gets a single JSON result and an exit code it can branch on, without parsing the
@@ -23,19 +24,18 @@ transcript.
 ## Ideas
 
 - **One tool.** The model gets `bash` and nothing else. Every capability is a shell command.
-- **Registered project commands** (coming): a project will be able to declare its own commands,
-  such as a test runner, and the model will see them as shell commands too.
+- **Registered project commands.** A project can declare its own commands, such as a test
+  runner, and the model calls them by name in the shell.
 - **`finish` ends the run.** The model ends the run with `finish <done|ask|failed> <reason>`.
   `done` means the task is complete, `ask` means it needs an answer from whoever gave the
   task (the reason is the question), and `failed` means it cannot do the task. Nothing else
   ends a run, and a text-only answer gets a reminder to use the tool.
-- **Virtual files.** The brief is at `/task/brief.md`, read-only. `.git` inside the project is
-  read-only too, so the model cannot change git configuration or hooks. A read-only `git`
-  command for history is planned.
-- **Text work in-process.** Shell commands run inside the lakeija process over bashkit, with
-  no network and no host processes.
-- **Opt-in sandbox** (coming). A later change will let a user wrap registered commands in a
-  sandbox. See the note below.
+- **Virtual files.** The brief is at `/task/brief.md` and the budgets are at `/task/budget`,
+  both read-only. `.git` and `lakeija.json` at the project root are read-only in the shell too,
+  so the shell cannot change git configuration, hooks or the registered commands. A read-only
+  `git` command for history is planned.
+- **Text work in-process.** The shell's own commands run inside the lakeija process over
+  bashkit, with no network and no host processes.
 
 ## Build
 
@@ -48,27 +48,208 @@ cargo build --release
 
 The binary is `target/release/lakeija` (`target/debug/lakeija` without `--release`).
 
-## Configure the model
+## Configure
 
-lakeija talks to an OpenAI-style chat completions endpoint. It reads three environment
-variables:
+lakeija talks to an OpenAI-style chat completions endpoint. It is configured by two JSON files
+and by environment variables. Both files are optional.
 
-| Variable           | Required | Meaning                                                                 |
-|--------------------|----------|-------------------------------------------------------------------------|
-| `LAKEIJA_BASE_URL` | yes      | The endpoint's base URL, for example `http://localhost:8080/v1`. lakeija posts to `<base URL>/chat/completions`. |
-| `LAKEIJA_MODEL`    | yes      | The model id the endpoint expects, for example `example-model`.         |
-| `LAKEIJA_API_KEY`  | no       | The API key, sent as a bearer token, if the endpoint needs one.         |
+### The home config
 
-An empty variable counts as unset. The key is never printed.
+`$XDG_CONFIG_HOME/lakeija/config.json`, or `~/.config/lakeija/config.json` when
+`XDG_CONFIG_HOME` is unset. It holds the model and your default budgets:
 
-```sh
-export LAKEIJA_BASE_URL=http://localhost:8080/v1
-export LAKEIJA_MODEL=example-model
-export LAKEIJA_API_KEY=example-key   # only if the endpoint needs one
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/Turee/lakeija/main/schemas/config.schema.json",
+  "model": {
+    "base_url": "http://localhost:8080/v1",
+    "model": "example-model",
+    "api_key": "example-key"
+  },
+  "budgets": { "max_wall_time_secs": 7200 }
+}
 ```
+
+lakeija posts to `<base_url>/chat/completions`. `api_key` is only needed if the endpoint needs
+one; it is sent as a bearer token and never printed.
+
+### The project config
+
+`lakeija.json` in the project directory (`--dir`; parent directories are not searched). It holds
+the project's [registered commands](#registered-commands) and budgets:
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/Turee/lakeija/main/schemas/lakeija.schema.json",
+  "commands": {
+    "tests": {
+      "argv": ["cargo", "test"],
+      "description": "Run the tests; pass a name to filter",
+      "timeout_secs": 900
+    }
+  },
+  "budgets": { "max_turns": 300, "max_tokens": 5000000, "command_timeout_secs": 900 }
+}
+```
+
+It cannot set the model, so a cloned repository cannot send your key to its own server.
+
+### Environment variables and precedence
+
+| Variable                       | In the files                   | Meaning                                  |
+|--------------------------------|--------------------------------|------------------------------------------|
+| `LAKEIJA_BASE_URL`             | `model.base_url` (home)        | The endpoint's base URL. Required.       |
+| `LAKEIJA_MODEL`                | `model.model` (home)           | The model id. Required.                  |
+| `LAKEIJA_API_KEY`              | `model.api_key` (home)         | The API key. Optional.                   |
+| `LAKEIJA_MAX_TURNS`            | `budgets.max_turns`            | Model requests in a run.                 |
+| `LAKEIJA_MAX_TOKENS`           | `budgets.max_tokens`           | Input and output tokens in a run.        |
+| `LAKEIJA_MAX_WALL_TIME_SECS`   | `budgets.max_wall_time_secs`   | Length of a run, in seconds.             |
+| `LAKEIJA_COMMAND_TIMEOUT_SECS` | `budgets.command_timeout_secs` | Length of one command, in seconds.       |
+| `LAKEIJA_OUTPUT_BUDGET_BYTES`  | `budgets.output_budget_bytes`  | Output of one command, in bytes.         |
+
+Each setting is taken on its own: the environment, else `lakeija.json`, else the home config,
+else the default. The model settings come from the environment or the home config. An empty
+variable counts as unset. "Required" means that one of the two places must set it.
+
+Unknown keys are errors, and budgets are positive integers. A config error ends the run before
+any request, with exit code 3 and a message naming the file or variable and, where there is one,
+the key.
 
 Requests that fail with a rate limit, a server error or a dropped connection are retried up to
 three times, waiting 1, 4 and 16 seconds, or the time the endpoint asks for in `Retry-After`.
+
+### Schemas
+
+The JSON Schemas of the two files are in [`schemas/`](schemas). A `$schema` key, as in the
+examples, lets an editor check and complete a file; lakeija ignores it. The binary prints the
+schemas too:
+
+```sh
+lakeija schema home      # config.json
+lakeija schema project   # lakeija.json
+```
+
+## Registered commands
+
+Each entry under `commands` in `lakeija.json` is a command the model can call by its name. The
+system prompt lists them with their descriptions.
+
+| Key                   | Required | Meaning                                                         |
+|-----------------------|----------|-----------------------------------------------------------------|
+| `argv`                | yes      | The program and its first arguments. Not empty.                 |
+| `description`         | no       | What it does, for the model. Without one the model sees `argv`. |
+| `timeout_secs`        | no       | Time limit of one call; at most the command timeout budget.     |
+| `output_budget_bytes` | no       | Output limit of one call.                                       |
+
+**Names** use letters, digits, `_`, `.` and `-`, and do not start with `.` or `-`. A name must
+not shadow one the model already knows: `finish`, `apply-patch` and `git` are reserved by
+lakeija, and bash reserved words, bash builtins and the commands the virtual shell provides
+(`ls`, `grep`, `make` and so on) are refused. Such a name is a config error.
+
+**Arguments** of a call are appended to `argv`, one entry each: `tests parse` runs
+`cargo test parse`. lakeija starts no shell of its own for them. If you want a shell, name it in
+`argv` and pass the arguments on with `"$@"`:
+
+```json
+"argv": ["sh", "-c", "cargo test \"$@\" 2>&1", "sh"]
+```
+
+**Input and working directory.** What is piped into the command is its stdin. It runs in the
+project directory, or in the matching subdirectory when the model has `cd`'d below `/work`.
+
+**Environment.** The process gets lakeija's own environment without the `LAKEIJA_*` variables.
+Variables set in the virtual shell are not passed on. Other secrets in your environment are.
+
+**Time and output.** `timeout_secs` defaults to the command timeout budget, and may not be above
+it, whichever place that budget comes from. A call that runs out of time has its process group
+killed and exits with 124; processes left in the group are also killed when a call ends. A
+process that leaves the group (a daemon) is not killed, and outside Unix only the direct child
+is. A program that cannot be started gives exit code 127, and one ended by a signal 128 plus the
+signal number.
+
+Output over `output_budget_bytes` (by default the output budget) has its middle cut, before any
+pipe sees it. The command timeout and output budgets also apply to the whole shell command the
+model runs, so several calls in one line share them, and a larger `output_budget_bytes` does not
+raise what reaches the model.
+
+## Sandboxing registered commands
+
+**Registered commands run unsandboxed, with your rights**, unless you wrap their `argv` in a
+sandbox of your choice. lakeija has no sandbox of its own.
+
+- Read a cloned project's `lakeija.json` before you run lakeija on it.
+- `lakeija.json` is read-only to the model's shell, but a build or test command still runs
+  project code that the model can edit. Such code can do anything you can: read your home
+  config and its API key, or rewrite `lakeija.json` or `.git`.
+
+The two entries below are **examples to adapt**, not a tested policy. Replace
+`/path/to/project`, and keep any wrapper script of your own outside the project.
+
+Example for Linux with [bubblewrap](https://github.com/containers/bubblewrap), assuming the
+toolchain is under `/usr` and the dependencies are already in the project (no network):
+
+```json
+"tests": {
+  "argv": [
+    "bwrap", "--unshare-all", "--die-with-parent",
+    "--ro-bind", "/usr", "/usr",
+    "--symlink", "usr/bin", "/bin",
+    "--symlink", "usr/lib", "/lib",
+    "--symlink", "usr/lib64", "/lib64",
+    "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
+    "--bind", "/path/to/project", "/path/to/project",
+    "--ro-bind", "/path/to/project/lakeija.json", "/path/to/project/lakeija.json",
+    "--ro-bind-try", "/path/to/project/.git", "/path/to/project/.git",
+    "cargo", "test"
+  ]
+}
+```
+
+Example with a container (Docker here), which always runs at the project root:
+
+```json
+"tests": {
+  "argv": [
+    "docker", "run", "--rm", "-i", "--network=none",
+    "-v", "/path/to/project:/src",
+    "-v", "/path/to/project/lakeija.json:/src/lakeija.json:ro",
+    "-w", "/src",
+    "rust:1", "cargo", "test"
+  ]
+}
+```
+
+On a timeout lakeija kills the `docker` client, which does not stop the container. Add a time
+limit inside the container if that matters.
+
+## Budgets
+
+| Budget          | Key in `budgets`       | Default            |
+|-----------------|------------------------|--------------------|
+| Turns           | `max_turns`            | 1000               |
+| Tokens          | `max_tokens`           | 20000000           |
+| Wall time       | `max_wall_time_secs`   | 14400 (4 hours)    |
+| Command timeout | `command_timeout_secs` | 600 (10 minutes)   |
+| Command output  | `output_budget_bytes`  | 30000              |
+
+Running out of turns, tokens or wall time ends the run as `budget_exhausted`, with a reason that
+names the budget. Turns and tokens are checked before each request, so the last reply can go
+over the token budget. Tokens are summed over the replies, and each request's input repeats the
+conversation so far, so they add up fast. The wall-time budget also stops a model request or a
+command in progress.
+
+A command over its timeout is stopped, and output over the budget is cut in the middle; the run
+goes on in both cases.
+
+The model can read what is left in `/task/budget`:
+
+```
+turns: 3 used, 997 left of 1000
+tokens: 4210 used, 19995790 left of 20000000
+wall time: 42 s used, 14358 s left of 14400 s
+command timeout: 600 s
+command output: 30000 bytes
+```
 
 ## Run
 
@@ -106,7 +287,7 @@ When the run ends, stdout carries exactly one JSON object and nothing else:
 
 - `outcome` is one of `done`, `failed`, `ask`, `budget_exhausted` or `error`.
 - `reason` is the text the model gave to `finish`, or the harness's own explanation.
-- `turns` is the number of model requests made. A run has a budget of 1000 turns.
+- `turns` is the number of model requests made. See [Budgets](#budgets).
 - `usage` is the input and output tokens summed over those requests.
 
 Progress goes to stderr while the run goes on: each command the model runs with a `$` prefix,
@@ -119,18 +300,12 @@ its exit code as `[exit N]`, and the model's text.
 | 0    | `done`: the task is complete                                             |
 | 1    | `failed`: the model gave up                                              |
 | 2    | usage error: no brief, a conflicting or unreadable `--brief`, a bad option |
-| 3    | `error`: a model failure, or the model settings are missing              |
+| 3    | `error`: a model failure, missing model settings or a config error       |
 | 4    | `ask`: the model has a question for whoever gave the task               |
-| 5    | `budget_exhausted`: the run used up its turn budget                     |
+| 5    | `budget_exhausted`: the run ran out of turns, tokens or wall time        |
 
-A missing model setting still prints a JSON result, with outcome `error`, and names the variable
-on stderr.
-
-## Unsandboxed commands
-
-Registered project commands are not built yet. When they arrive, they will run unsandboxed
-unless you wrap them yourself, for example in a container or another sandbox of your choice. An
-opt-in sandbox for them is also planned, but it does not exist yet.
+A missing model setting or a config error still prints a JSON result, with outcome `error`, and
+says what is wrong on stderr. For a missing model setting that is the variable and the key.
 
 ## Checks
 
@@ -149,7 +324,7 @@ CI runs the same three commands.
 - `crates/lakeija-agent`: the agent loop, the shell, and the model client. A Rust host can embed
   it as a library.
 - `crates/lakeija-cli`: the `lakeija` binary.
-- `crates/lakeija-config`: reads the model settings from the environment.
+- `crates/lakeija-config`: loads the config files and the environment, and generates the schemas.
 - `crates/lakeija-evals`: a placeholder for evaluations.
 
 ## Licence
