@@ -7,7 +7,8 @@
 //! after it. Host `git` and `diff` only make the diffs; they never apply them.
 //!
 //! The scenario tests after it are the apply-patch spec's git-diff
-//! scenarios, with hand-written diffs.
+//! scenarios, with hand-written diffs. The sloppy table at the end holds the
+//! ways models get diffs wrong.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -307,6 +308,12 @@ async fn real_output_applies_byte_for_byte() {
             assert_eq!(
                 result.exit_code, 0,
                 "{}, {variant}: {result:?}\n{shown}",
+                case.name
+            );
+            // Real output matches exactly: no hunk is fuzzy.
+            assert!(
+                !result.stdout.contains("fuzzy "),
+                "{}, {variant}: {result:?}",
                 case.name
             );
             fs::remove_file(project.path().join("fix.diff")).unwrap();
@@ -765,4 +772,253 @@ async fn insertion_past_the_end() {
         .await;
     assert_eq!(result.exit_code, 1, "{result:?}");
     assert_eq!(fx.get("a.txt"), "a\nb\n");
+}
+
+// Requirement: One context line off
+
+#[tokio::test]
+async fn a_context_line_too_many() {
+    let fx = fixture(&[("a.txt", "a\nb\nc\n")]);
+    let result = fx
+        .apply("--- a/a.txt\n+++ b/a.txt\n@@ -1,4 +1,4 @@\n a\n invented\n-b\n+B\n c\n")
+        .await;
+    assert_eq!(result.exit_code, 0, "{result:?}");
+    assert_eq!(fx.get("a.txt"), "a\nB\nc\n");
+    // Requirement: Tolerated differences are reported
+    assert!(result.stdout.contains("M a.txt\n"), "{result:?}");
+    let fuzzy: Vec<&str> = result
+        .stdout
+        .lines()
+        .filter(|line| line.starts_with("fuzzy "))
+        .collect();
+    assert_eq!(fuzzy.len(), 1, "{result:?}");
+    assert!(
+        fuzzy[0].starts_with("fuzzy a.txt hunk 1 of 1: "),
+        "{result:?}"
+    );
+    assert!(fuzzy[0].contains("`invented`"), "{result:?}");
+    assert!(fuzzy[0].contains("line 1"), "{result:?}");
+}
+
+#[tokio::test]
+async fn a_context_line_missing() {
+    let fx = fixture(&[("a.txt", "a\n\nb\nc\n")]);
+    let result = fx
+        .apply("--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n")
+        .await;
+    assert_eq!(result.exit_code, 0, "{result:?}");
+    assert_eq!(fx.get("a.txt"), "a\n\nB\nc\n");
+    assert!(
+        result
+            .stdout
+            .contains("fuzzy a.txt hunk 1 of 1: line 2 of the file"),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn ambiguous_fuzz_fails() {
+    let file = "a\nb\nc\n--\na\nb\nc\n";
+    let fx = fixture(&[("a.txt", file)]);
+    let result = fx
+        .apply("--- a/a.txt\n+++ b/a.txt\n@@ -1,4 +1,4 @@\n a\n invented\n-b\n+B\n c\n")
+        .await;
+    assert_eq!(result.exit_code, 1, "{result:?}");
+    assert!(result.stderr.contains("more than one place"), "{result:?}");
+    assert_eq!(fx.get("a.txt"), file);
+}
+
+#[tokio::test]
+async fn a_removed_line_is_never_fuzzed() {
+    let fx = fixture(&[("a.txt", "a\nc\n")]);
+    let result = fx
+        .apply("--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n")
+        .await;
+    assert_eq!(result.exit_code, 1, "{result:?}");
+    assert_eq!(fx.get("a.txt"), "a\nc\n");
+}
+
+// Requirement: The closest place is shown
+
+#[tokio::test]
+async fn the_closest_place_is_shown() {
+    let fx = fixture(&[("a.txt", "one\nTWO\nthree\n")]);
+    let result = fx
+        .apply("--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,2 @@\n one\n-two\n three\n")
+        .await;
+    assert_eq!(result.exit_code, 1, "{result:?}");
+    for words in [
+        "a.txt: hunk 1 of 1 (`@@ -1,3 +1,2 @@`)",
+        "  one\n  two\n  three\n",
+        "lines 1-3",
+        "  1 | one\n> 2 | TWO\n  3 | three\n",
+        "`TWO`, where the hunk expects `two`",
+    ] {
+        assert!(result.stderr.contains(words), "{words}: {result:?}");
+    }
+    assert!(
+        result.stderr.trim_end().ends_with("Nothing was changed."),
+        "{result:?}"
+    );
+    assert_eq!(fx.get("a.txt"), "one\nTWO\nthree\n");
+}
+
+#[tokio::test]
+async fn a_long_hunk_gives_a_short_error() {
+    let file = numbered(100);
+    let fx = fixture(&[("a.txt", &file)]);
+    let mut patch = String::from("--- a/a.txt\n+++ b/a.txt\n@@ -11,60 +11,61 @@\n");
+    for i in 11..=70 {
+        if i == 40 {
+            patch.push_str(" line forty\n");
+        } else {
+            patch.push_str(&format!(" line {i}\n"));
+        }
+    }
+    patch.push_str("+added\n");
+    let result = fx.apply(&patch).await;
+    assert_eq!(result.exit_code, 1, "{result:?}");
+    let lines = result.stderr.lines().count();
+    assert!(lines <= 40, "{lines} lines: {}", result.stderr);
+    assert!(result.stderr.contains("> 40 | line 40"), "{result:?}");
+    assert!(
+        result
+            .stderr
+            .contains("where the hunk expects `line forty`"),
+        "{result:?}"
+    );
+    assert_eq!(fx.get("a.txt"), file);
+}
+
+// The sloppy table: the ways models get diffs wrong.
+
+/// What a row of the sloppy table should give.
+enum Outcome {
+    /// Exit 0, and these files.
+    Applies(&'static [(&'static str, &'static str)]),
+    /// Exit 0, these files, and a `fuzzy` line in the report.
+    Fuzzy(&'static [(&'static str, &'static str)]),
+    /// This exit code, these words on stderr, and no file changed.
+    Fails(i32, &'static [&'static str]),
+}
+
+#[tokio::test]
+async fn the_sloppy_table() {
+    const FILE: &str = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n";
+    const NINE: &str = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nNINE\nten\n";
+    const THREE: &str = "one\ntwo\nTHREE\nfour\nfive\nsix\nseven\neight\nnine\nten\n";
+    const BOTH: &str = "one\ntwo\nTHREE\nfour\nfive\nsix\nseven\neight\nNINE\nten\n";
+    const NINE_HUNK: &str = " eight\n-nine\n+NINE\n ten\n";
+    let rows: Vec<(&str, String, Outcome)> = vec![
+        (
+            "wrong numbers",
+            format!("--- a/a.txt\n+++ b/a.txt\n@@ -40,3 +41,3 @@\n{NINE_HUNK}"),
+            Outcome::Applies(&[("a.txt", NINE)]),
+        ),
+        (
+            "wrong counts",
+            format!("--- a/a.txt\n+++ b/a.txt\n@@ -8,7 +8,2 @@\n{NINE_HUNK}"),
+            Outcome::Applies(&[("a.txt", NINE)]),
+        ),
+        (
+            "bare @@",
+            format!("--- a/a.txt\n+++ b/a.txt\n@@\n{NINE_HUNK}"),
+            Outcome::Applies(&[("a.txt", NINE)]),
+        ),
+        (
+            "no diff --git",
+            format!("--- a/a.txt\n+++ b/a.txt\n@@ -8,3 +8,3 @@\n{NINE_HUNK}"),
+            Outcome::Applies(&[("a.txt", NINE)]),
+        ),
+        (
+            "no a/ b/",
+            format!("diff --git a.txt a.txt\n--- a.txt\n+++ a.txt\n@@ -8,3 +8,3 @@\n{NINE_HUNK}"),
+            Outcome::Applies(&[("a.txt", NINE)]),
+        ),
+        (
+            "trailing spaces stripped",
+            "--- a/t.txt\n+++ b/t.txt\n@@ -1,3 +1,3 @@\n fn a() {\n-    1\n+    2\n }\n".into(),
+            Outcome::Applies(&[("t.txt", "fn a() {  \n    2\n}  \n")]),
+        ),
+        (
+            "an empty line as context",
+            "--- a/e.txt\n+++ b/e.txt\n@@ -1,3 +1,3 @@\n x\n\n-y\n+Y\n".into(),
+            Outcome::Applies(&[("e.txt", "x\n\nY\n")]),
+        ),
+        (
+            "an invented context line",
+            "--- a/a.txt\n+++ b/a.txt\n@@ -8,4 +8,4 @@\n eight\n-nine\n+NINE\n nine and a half\n ten\n".into(),
+            Outcome::Fuzzy(&[("a.txt", NINE)]),
+        ),
+        (
+            "a missing context line",
+            "--- a/a.txt\n+++ b/a.txt\n@@ -7,3 +7,3 @@\n seven\n-nine\n+NINE\n ten\n".into(),
+            Outcome::Fuzzy(&[("a.txt", NINE)]),
+        ),
+        (
+            "hunks out of order",
+            format!(
+                "--- a/a.txt\n+++ b/a.txt\n@@ -8,3 +8,3 @@\n{NINE_HUNK}\
+                 @@ -2,3 +2,3 @@\n two\n-three\n+THREE\n four\n"
+            ),
+            Outcome::Applies(&[("a.txt", BOTH)]),
+        ),
+        (
+            "prose and a fence around",
+            "Here is the change:\n\n```diff\n--- a/a.txt\n+++ b/a.txt\n@@ -2,3 +2,3 @@\n\
+             \x20two\n-three\n+THREE\n four\n```\n\nIt capitalises three.\n"
+                .into(),
+            Outcome::Applies(&[("a.txt", THREE)]),
+        ),
+        (
+            "a trailing `-- `",
+            format!("--- a/a.txt\n+++ b/a.txt\n@@\n{NINE_HUNK}-- \n"),
+            Outcome::Applies(&[("a.txt", NINE)]),
+        ),
+        (
+            "a stray unprefixed line",
+            "--- a/a.txt\n+++ b/a.txt\n@@ -8,4 +8,4 @@\n eight\nnine\n-nine\n+NINE\n ten\n".into(),
+            Outcome::Fails(2, &["patch line 6", "`-nine` follows `nine`", "` `, `-` or `+`"]),
+        ),
+        (
+            "a changed line that is not there",
+            "--- a/a.txt\n+++ b/a.txt\n@@ -8,3 +8,3 @@\n eight\n-NINE?\n+NINE\n ten\n".into(),
+            Outcome::Fails(1, &["a.txt: hunk 1 of 1", ">  9 | nine", "Nothing was changed."]),
+        ),
+        (
+            "fuzz fitting two places",
+            "--- a/r.txt\n+++ b/r.txt\n@@ -1,4 +1,4 @@\n x\n made up\n-y\n+Y\n z\n".into(),
+            Outcome::Fails(1, &["more than one place", "Nothing was changed."]),
+        ),
+    ];
+    let start: &[(&str, &str)] = &[
+        ("a.txt", FILE),
+        ("t.txt", "fn a() {  \n    1\n}  \n"),
+        ("e.txt", "x\n\ny\n"),
+        ("r.txt", "x\ny\nz\n-\nx\ny\nz\n"),
+    ];
+    for (name, patch, outcome) in rows {
+        let fx = fixture(start);
+        let result = fx.apply(&patch).await;
+        let mut expected = tree(start);
+        match outcome {
+            Outcome::Applies(files) | Outcome::Fuzzy(files) => {
+                assert_eq!(result.exit_code, 0, "{name}: {result:?}");
+                let fuzzy = result.stdout.contains("\nfuzzy ");
+                assert_eq!(
+                    fuzzy,
+                    matches!(outcome, Outcome::Fuzzy(_)),
+                    "{name}: {result:?}"
+                );
+                expected.extend(tree(files));
+            }
+            Outcome::Fails(code, words) => {
+                assert_eq!(result.exit_code, code, "{name}: {result:?}");
+                for word in words {
+                    assert!(result.stderr.contains(word), "{name}, {word}: {result:?}");
+                }
+            }
+        }
+        assert_eq!(fx.files(), expected, "{name}");
+    }
 }

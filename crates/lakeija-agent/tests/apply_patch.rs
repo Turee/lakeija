@@ -390,6 +390,93 @@ async fn a_hunk_that_does_not_match() {
     );
 }
 
+// Requirement: One context line off
+
+#[tokio::test]
+async fn the_envelope_gets_the_same_tolerance() {
+    let fx = fixture();
+    put(&fx.project, "a.txt", "a\nb\nc\n");
+    put(&fx.project, "m.txt", "a\n\nb\nc\n");
+    let mut shell = shell(&fx.project).await;
+    let result = apply(
+        &mut shell,
+        "*** Begin Patch\n*** Update File: a.txt\n@@\n a\n invented\n-b\n+B\n c\n\
+         *** Update File: m.txt\n@@\n a\n-b\n+B\n c\n*** End Patch\n",
+    )
+    .await;
+    assert_eq!(result.exit_code, 0, "{result:?}");
+    assert_eq!(get(&fx.project, "a.txt"), "a\nB\nc\n");
+    assert_eq!(get(&fx.project, "m.txt"), "a\n\nB\nc\n");
+    assert!(
+        result
+            .stdout
+            .contains("fuzzy a.txt hunk 1 of 1: context line `invented`"),
+        "{result:?}"
+    );
+    assert!(
+        result
+            .stdout
+            .contains("fuzzy m.txt hunk 1 of 1: line 2 of the file"),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn envelope_fuzz_must_be_unique() {
+    let fx = fixture();
+    let file = "a\nb\nc\n-\na\nb\nc\n";
+    put(&fx.project, "a.txt", file);
+    let mut shell = shell(&fx.project).await;
+    let result = apply(
+        &mut shell,
+        "*** Begin Patch\n*** Update File: a.txt\n@@\n a\n invented\n-b\n+B\n c\n*** End Patch\n",
+    )
+    .await;
+    assert_eq!(result.exit_code, 1, "{result:?}");
+    assert!(result.stderr.contains("more than one place"), "{result:?}");
+    assert_eq!(get(&fx.project, "a.txt"), file);
+}
+
+#[tokio::test]
+async fn exact_envelope_hunks_are_quiet() {
+    let fx = fixture();
+    put(&fx.project, "a.txt", "a\nb\n");
+    let mut shell = shell(&fx.project).await;
+    let result = apply(
+        &mut shell,
+        "*** Begin Patch\n*** Update File: a.txt\n@@\n a\n-b\n+B\n*** End Patch\n",
+    )
+    .await;
+    assert_eq!(result.exit_code, 0, "{result:?}");
+    assert!(!result.stdout.contains("fuzzy "), "{result:?}");
+}
+
+// Requirement: The closest place is shown
+
+#[tokio::test]
+async fn an_envelope_hunk_shows_the_closest_place() {
+    let fx = fixture();
+    put(&fx.project, "a.txt", "one\nTWO\nthree\n");
+    let mut shell = shell(&fx.project).await;
+    let result = apply(
+        &mut shell,
+        "*** Begin Patch\n*** Update File: a.txt\n@@\n one\n-two\n+2\n three\n*** End Patch\n",
+    )
+    .await;
+    assert_eq!(result.exit_code, 1, "{result:?}");
+    assert!(
+        result
+            .stderr
+            .contains("  1 | one\n> 2 | TWO\n  3 | three\n"),
+        "{result:?}"
+    );
+    assert!(
+        result.stderr.trim_end().ends_with("Nothing was changed."),
+        "{result:?}"
+    );
+    assert_eq!(get(&fx.project, "a.txt"), "one\nTWO\nthree\n");
+}
+
 /// The one message of input without a patch: a minimal git diff and a
 /// pointer at `--help`.
 fn assert_no_patch(result: &CommandResult) {
