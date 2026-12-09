@@ -11,11 +11,11 @@ parallel, but 3 touches the module 2 reshapes, so they run in order. Each vertic
 
 | # | Vertical | Issue | Type | Tier | Verified with | Blocked by | Delivers |
 |---|----------|-------|------|------|---------------|------------|----------|
-| 1 | Git diffs through apply-patch | TBD | AFK | hard | unit tests of the diff parser and matcher; `tests/git_diffs.rs` real-output table; `tests/apply_patch.rs` | - | `apply-patch` applies `git diff`, `format-patch` and `diff -u` output byte for byte; hints, counts, modes, refusals, file argument, `--check` |
-| 2 | Forgiving matcher and repairable errors | TBD | AFK | hard | matcher unit tests; `tests/git_diffs.rs` sloppy table; envelope tests | 1 | one-context-line-off fallback that reports itself, and closest-place errors, in both formats |
-| 3 | git apply | TBD | AFK | medium | `tests/git.rs` without bwrap | 2 | `git apply [--check] [-v] [-p1] [-\|<patch>...]` through the engine, git's wording and exit codes |
-| 4 | Prompt, help and README | TBD | AFK | easy | `tests/agent_loop.rs`, `tests/shell_factory.rs`, `tests/apply_patch.rs` help test, README review | 3 | the model is taught git diffs and `git apply`; `--help` shows both formats |
-| 5 | Evals tell formats apart | TBD | AFK | medium | `measure.rs` unit tests, `tests/measure.rs` in both arms, summary tests | 3 | patch calls carry format, name and fuzzy hunks, `git apply` is counted, files from the engine, per-format summary |
+| 1 | Git diffs through apply-patch | #54 | AFK | hard | unit tests of the diff parser and matcher; `tests/git_diffs.rs` real-output table; `tests/apply_patch.rs` | - | `apply-patch` applies `git diff`, `format-patch` and `diff -u` output byte for byte; hints, counts, modes, refusals, file argument, `--check` |
+| 2 | Forgiving matcher and repairable errors | #55 | AFK | hard | matcher unit tests; `tests/git_diffs.rs` sloppy table; envelope tests | 1 | one-context-line-off fallback that reports itself, and closest-place errors, in both formats |
+| 3 | git apply | #56 | AFK | medium | `tests/git.rs` without bwrap | 2 | `git apply [--check] [-v] [-p1] [-\ | <patch>...]` through the engine, git's wording and exit codes |
+| 4 | Prompt, help and README | #57 | AFK | easy | `tests/agent_loop.rs`, `tests/shell_factory.rs`, `tests/apply_patch.rs` help test, README review | 3 | the model is taught git diffs and `git apply`; `--help` shows both formats |
+| 5 | Evals tell formats apart | #58 | AFK | medium | `measure.rs` unit tests, `tests/measure.rs` in both arms, summary tests | 3 | patch calls carry format, name and fuzzy hunks, `git apply` is counted, files from the engine, per-format summary |
 
 ## 1. Git diffs through apply-patch <a id="v1-git-diffs-through-apply-patch"></a>
 
@@ -27,7 +27,7 @@ parallel, but 3 touches the module 2 reshapes, so they run in order. Each vertic
   `crates/lakeija-agent/tests/git_diffs.rs` real-output table, built with host `git` and `diff`
   on temp repositories; `crates/lakeija-agent/tests/apply_patch.rs`
 - **Blocked by:** None
-- **Issue:** TBD
+- **Issue:** #54
 - **Specs:**
   - apply-patch, modified: apply-patch takes one patch; The patch envelope (detection); Errors a
     model can act on; Exit codes and help (exit codes only);
@@ -66,7 +66,7 @@ describes git diffs. `inspect(patch, base)` is public for the evals.
 - **Verified with:** matcher unit tests; the sloppy table in `tests/git_diffs.rs`; envelope
   tests in `tests/apply_patch.rs`
 - **Blocked by:** 1
-- **Issue:** TBD
+- **Issue:** #55
 - **Specs:** apply-patch: One context line off; The closest place is shown; Tolerated
   differences are reported
 - **Human step:** None
@@ -95,7 +95,7 @@ the resulting file or the exact failure and an untouched tree.
 - **Verified with:** `crates/lakeija-agent/tests/git.rs`. The `apply` tests do not need bwrap,
   and one runs with the jail forced unavailable.
 - **Blocked by:** 2 (same module)
-- **Issue:** TBD
+- **Issue:** #56
 - **Specs:** git: The real git on the project; git apply edits through apply-patch; git apply
   options; git apply answers like git
 - **Human step:** None
@@ -121,7 +121,7 @@ relative to the working directory, and several are applied together.
 - **Verified with:** `crates/lakeija-agent/tests/agent_loop.rs`, `tests/shell_factory.rs`, the
   help test in `tests/apply_patch.rs`, reading the README
 - **Blocked by:** 3 (the prompt names `git apply`)
-- **Issue:** TBD
+- **Issue:** #57
 - **Specs:** agent-loop: The run's own commands; apply-patch: Exit codes and help (help text)
 - **Human step:** None
 
@@ -148,7 +148,7 @@ through apply-patch while other git writes are refused.
 - **Verified with:** `measure.rs` unit tests, `crates/lakeija-evals/tests/measure.rs` with
   scripted models in both arms, the summary tests
 - **Blocked by:** 3 (`git apply` exists)
-- **Issue:** TBD
+- **Issue:** #58
 - **Specs:** evals: Patch failures and recoveries; The summary
 - **Human step:** None
 
