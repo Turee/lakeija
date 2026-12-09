@@ -72,7 +72,8 @@ end when lakeija ends.
 
 ### Requirement: A clean git environment
 
-`git` SHALL run with a clean environment: none of the virtual shell's variables pass through.
+`git` SHALL run with a clean environment: neither lakeija's own variables nor the virtual shell's
+pass through.
 System and global git config SHALL be ignored; hooks, fsmonitor and the pager SHALL be off;
 every transport SHALL be refused; optional locks SHALL be off, so `git status` does not write
 the index.
@@ -106,12 +107,17 @@ host, read beyond the jail, or reach the network.
 
 ### Requirement: Saying plainly when git is unavailable
 
-When the jail cannot be set up (no `bwrap` or `git` on the PATH, user namespaces refused, not
-Linux), `git` SHALL stay registered, and every call SHALL exit 126 with stderr starting
-`git: not available on this host:`, then the reason and what the host needs. It SHALL NOT fall
-back to an unjailed git.
+When the jail cannot be set up (no `bwrap` or `git` on lakeija's PATH, user namespaces refused,
+or not Linux), `git` SHALL stay registered. Every call SHALL exit 126 with stderr starting
+`git: not available on this host:`, then the reason and what the host needs. It SHALL NOT
+fall back to an unjailed git.
 
 #### Scenario: No bubblewrap
 
 - **WHEN** the git command is set up with a `bwrap` path that does not exist and the shell runs `git log`
 - **THEN** the exit code is 126, stderr starts with `git: not available on this host:` and names bubblewrap, and no git process ran
+
+#### Scenario: Not Linux
+
+- **WHEN** lakeija is built for a system other than Linux and the shell runs `git log`
+- **THEN** the exit code is 126, stderr says git runs only on Linux for now, and nothing is spawned
