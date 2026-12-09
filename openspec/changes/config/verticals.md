@@ -62,11 +62,11 @@ and `budget`. The prompt mentions `/task/budget`. The CLI passes the two new bud
 
 **Acceptance:**
 
-- [ ] 2.1 Every `budgets` scenario except "Out of wall time during a command" has a passing test; "Out of wall time" is also tested during a long `sleep` in the shell
-- [ ] 2.2 One test per budget ending the run (turns, tokens, wall time), each asserting the reason names the budget
-- [ ] 2.3 `/task/brief.md` keeps passing every skeleton test; `/task/budget` is read-only and changes between reads
-- [ ] 2.4 A CLI test with `LAKEIJA_MAX_TOKENS` set low exits 5 with the token budget in the reason
-- [ ] 2.5 The checks pass
+- [x] 2.1 Every `budgets` scenario except "Out of wall time during a command" has a passing test; "Out of wall time" is also tested during a long `sleep` in the shell
+- [x] 2.2 One test per budget ending the run (turns, tokens, wall time), each asserting the reason names the budget
+- [x] 2.3 `/task/brief.md` keeps passing every skeleton test; `/task/budget` is read-only and changes between reads
+- [x] 2.4 A CLI test with `LAKEIJA_MAX_TOKENS` set low exits 5 with the token budget in the reason
+- [x] 2.5 The checks pass
 
 ## 3. Registered commands in the agent <a id="v3-registered-commands-in-the-agent"></a>
 
