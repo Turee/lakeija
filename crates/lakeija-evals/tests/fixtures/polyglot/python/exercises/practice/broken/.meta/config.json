@@ -1,0 +1,7 @@
+{
+  "files": {
+    "solution": ["missing_solution.py"],
+    "test": ["broken_test.py"],
+    "example": [".meta/example.py"]
+  }
+}

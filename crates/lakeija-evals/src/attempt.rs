@@ -80,8 +80,10 @@ pub struct Plan {
     /// The process environment as `lakeija run` sees it.
     pub env: HashMap<String, String>,
     pub dirs: Dirs,
-    /// The limit of `setup.sh` and `check.sh`: 60 seconds.
+    /// The limit of `setup.sh`: 60 seconds. `check.sh` has its task's own.
     pub script_timeout: Duration,
+    /// The program the scripts see as `LAKEIJA_EVALS_BIN`.
+    pub evals_bin: PathBuf,
 }
 
 impl Plan {
@@ -95,8 +97,14 @@ impl Plan {
             env: HashMap::new(),
             dirs: Dirs::default(),
             script_timeout: Duration::from_secs(60),
+            evals_bin: current_evals_bin(),
         }
     }
+}
+
+/// The absolute path of the running program, for `LAKEIJA_EVALS_BIN`.
+pub(crate) fn current_evals_bin() -> PathBuf {
+    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("lakeija-evals"))
 }
 
 /// The outcome recorded when the harness failed, not the agent.
@@ -180,8 +188,14 @@ impl ScriptOutput {
 }
 
 /// The environment of `setup.sh`, `solution.sh` and `check.sh`: a fixed git
-/// identity and dates, `main` as the default branch, no host git config.
-pub(crate) fn script_env(task: &Task, outcome: &str, reason: &str) -> Vec<(String, String)> {
+/// identity and dates, `main` as the default branch, no host git config, and
+/// the harness's own path.
+pub(crate) fn script_env(
+    task: &Task,
+    outcome: &str,
+    reason: &str,
+    evals_bin: &Path,
+) -> Vec<(String, String)> {
     let date = "2026-01-01T12:00:00+0000";
     let mut env: Vec<(String, String)> = [
         ("GIT_AUTHOR_NAME", "lakeija evals"),
@@ -203,6 +217,7 @@ pub(crate) fn script_env(task: &Task, outcome: &str, reason: &str) -> Vec<(Strin
     env.push(("LAKEIJA_EVAL_OUTCOME".into(), outcome.to_owned()));
     env.push(("LAKEIJA_EVAL_REASON".into(), reason.to_owned()));
     env.push(("LAKEIJA_EVAL_TASK".into(), task.dir.display().to_string()));
+    env.push(("LAKEIJA_EVALS_BIN".into(), evals_bin.display().to_string()));
     env
 }
 
@@ -386,7 +401,7 @@ async fn work_in(
             &setup,
             work,
             root,
-            &script_env(task, task.expect.as_str(), ""),
+            &script_env(task, task.expect.as_str(), "", &plan.evals_bin),
             plan.script_timeout,
         )
         .await
@@ -477,8 +492,8 @@ async fn work_in(
         &task.check(),
         work,
         root,
-        &script_env(task, &record.outcome, &result.reason),
-        plan.script_timeout,
+        &script_env(task, &record.outcome, &result.reason, &plan.evals_bin),
+        task.check_timeout,
     )
     .await
     .map_err(|error| format!("check.sh: {error}"))?;

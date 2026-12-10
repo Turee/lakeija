@@ -14,10 +14,11 @@ use lakeija_config::{Dirs, ModelSettings};
 use crate::attempt::{Arm, ModelSource, Plan};
 use crate::baseline::BaselineFactory;
 use crate::language;
+use crate::polyglot;
 use crate::sandbox::{self, DEFAULT_TIMEOUT};
 use crate::suite::run_suite;
 use crate::summary::{HostEntry, RunInfo, Summary, read_results, write_summary};
-use crate::task::load_tasks;
+use crate::task::{load_tasks, prove_task_with};
 
 /// Run coding tasks against a model and report how it did.
 #[derive(Parser)]
@@ -57,6 +58,84 @@ enum Command {
     /// no jail can be set up (the tests never run), 2 a usage error.
     #[command(override_usage = "lakeija-evals sandbox-test [OPTIONS] <LANGUAGE> [ARG]...")]
     SandboxTest(SandboxArgs),
+    /// Run the self-test of every selected task, without a model.
+    ///
+    /// A task proves itself when its check fails on the fixture after setup,
+    /// and passes after `solution.sh` (for an `ask` task: passes on the
+    /// untouched fixture). One line per task goes to stdout.
+    ///
+    /// Exit codes: 0 every task proved itself, 1 one did not, 2 a usage error
+    /// or a malformed task.
+    Prove(ProveArgs),
+    /// The Aider polyglot benchmark as tasks.
+    Polyglot(PolyglotArgs),
+}
+
+#[derive(Args)]
+struct ProveArgs {
+    /// The tasks directory.
+    #[arg(long, value_name = "DIR")]
+    tasks: Option<PathBuf>,
+    /// Prove only this task; repeatable.
+    #[arg(long, value_name = "NAME")]
+    task: Vec<String>,
+}
+
+#[derive(Args)]
+struct PolyglotArgs {
+    #[command(subcommand)]
+    command: PolyglotCommand,
+}
+
+#[derive(Subcommand)]
+enum PolyglotCommand {
+    /// Write one task per benchmark exercise, and print the directory.
+    ///
+    /// Without --source, the benchmark is fetched with git at a pinned commit
+    /// into the cache ($XDG_CACHE_HOME/lakeija-evals, else ~/.cache/
+    /// lakeija-evals) and reused afterwards. The tasks go to --out, or to the
+    /// cache, replacing what the directory held. Each task registers its test
+    /// command by the path of this program, so a moved program needs a new
+    /// import. An exercise that cannot be mapped is skipped with a warning.
+    ///
+    /// Exit codes: 0 imported, 1 the fetch or the import failed, 2 a usage
+    /// error.
+    Import(ImportArgs),
+    /// Grade the attempt in the working directory (what `check.sh` of an
+    /// imported task runs).
+    ///
+    /// The tests run in a new directory made from the task's `exercise/` and
+    /// only the solution files of the working directory. Exit codes: the test
+    /// program's own, 1 a missing solution file.
+    Grade(GradeArgs),
+}
+
+#[derive(Args)]
+struct ImportArgs {
+    /// The language to import; only python is built.
+    #[arg(long, value_name = "NAME", default_value = "python")]
+    lang: String,
+    /// Read the benchmark from this local checkout and use no network.
+    #[arg(long, value_name = "DIR")]
+    source: Option<PathBuf>,
+    /// Fetch this commit (a full hash) instead of the pinned one.
+    #[arg(long, value_name = "SHA", default_value = polyglot::PINNED_COMMIT)]
+    commit: String,
+    /// Where the tasks go. Default: in the cache, next to the source.
+    #[arg(long, value_name = "DIR")]
+    out: Option<PathBuf>,
+    /// The benchmark's repository, for tests.
+    #[arg(long, value_name = "URL", default_value = polyglot::REPOSITORY_URL, hide = true)]
+    url: String,
+}
+
+#[derive(Args)]
+struct GradeArgs {
+    /// The imported task's directory.
+    task_dir: PathBuf,
+    /// The language of the tests.
+    #[arg(long, value_name = "NAME", default_value = "python", hide = true)]
+    lang: String,
 }
 
 #[derive(Args)]
@@ -161,6 +240,8 @@ pub async fn run_cli(
         Command::Run(args) => args,
         Command::Report(args) => return report(&args, out, err),
         Command::SandboxTest(args) => return sandbox_test(&args, env, out, err).await,
+        Command::Prove(args) => return prove(&args, out, err).await,
+        Command::Polyglot(args) => return polyglot_command(&args, env, out, err).await,
     };
     let mut fail = |message: String| {
         let _ = writeln!(err, "lakeija-evals: {message}");
@@ -375,6 +456,126 @@ async fn sandbox_test(
     let _ = out.write_all(&run.stdout);
     let _ = err.write_all(&run.stderr);
     u8::try_from(run.exit_code).unwrap_or(1)
+}
+
+/// `lakeija-evals prove`: the self-test of each selected task.
+async fn prove(args: &ProveArgs, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    let mut fail = |message: String| {
+        let _ = writeln!(err, "lakeija-evals: {message}");
+        2
+    };
+    let tasks_dir = args.tasks.clone().unwrap_or_else(default_tasks);
+    let all = match load_tasks(&tasks_dir) {
+        Ok(tasks) => tasks,
+        Err(error) => return fail(error.to_string()),
+    };
+    for wanted in &args.task {
+        if !all.iter().any(|task| &task.name == wanted) {
+            let known: Vec<&str> = all.iter().map(|task| task.name.as_str()).collect();
+            return fail(format!(
+                "unknown task `{wanted}` (tasks: {})",
+                known.join(", ")
+            ));
+        }
+    }
+    let evals_bin = crate::attempt::current_evals_bin();
+    let mut broken = 0;
+    for task in all
+        .iter()
+        .filter(|task| args.task.is_empty() || args.task.contains(&task.name))
+    {
+        match prove_task_with(task, &evals_bin).await {
+            Ok(()) => {
+                let _ = writeln!(out, "{}: proved", task.name);
+            }
+            Err(problem) => {
+                broken += 1;
+                let _ = writeln!(out, "{}: NOT proved: {problem}", task.name);
+            }
+        }
+    }
+    u8::from(broken > 0)
+}
+
+/// `lakeija-evals polyglot import` and `polyglot grade`.
+async fn polyglot_command(
+    args: &PolyglotArgs,
+    env: &HashMap<String, String>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    let language_named = |name: &str, err: &mut dyn Write| {
+        let found = language::language(name);
+        if found.is_none() {
+            let _ = writeln!(
+                err,
+                "lakeija-evals: unknown language `{name}` (accepted: {})",
+                language::names().join(", ")
+            );
+        }
+        found
+    };
+    match &args.command {
+        PolyglotCommand::Import(args) => {
+            let Some(language) = language_named(&args.lang, err) else {
+                return 2;
+            };
+            let options = polyglot::ImportOptions {
+                language,
+                source: args.source.clone(),
+                url: args.url.clone(),
+                commit: args.commit.clone(),
+                out: args.out.clone(),
+                env,
+                evals_bin: crate::attempt::current_evals_bin(),
+            };
+            let mut warnings = Vec::new();
+            let result = polyglot::import(&options, &mut |line| warnings.push(line.to_owned()));
+            for line in warnings {
+                let _ = writeln!(err, "lakeija-evals: {line}");
+            }
+            match result {
+                Ok(done) => {
+                    let _ = writeln!(
+                        err,
+                        "lakeija-evals: imported {} tasks, {} skipped",
+                        done.written, done.skipped
+                    );
+                    let _ = writeln!(out, "{}", done.out.display());
+                    0
+                }
+                Err(error) => {
+                    let _ = writeln!(err, "lakeija-evals: {error}");
+                    error.exit_code()
+                }
+            }
+        }
+        PolyglotCommand::Grade(args) => {
+            let Some(language) = language_named(&args.lang, err) else {
+                return 2;
+            };
+            let work = match std::env::current_dir() {
+                Ok(dir) => dir,
+                Err(error) => {
+                    let _ = writeln!(
+                        err,
+                        "lakeija-evals: cannot read the working directory: {error}"
+                    );
+                    return 1;
+                }
+            };
+            let run = polyglot::grade(
+                language,
+                &args.task_dir,
+                &work,
+                env.get("PATH").map(std::ffi::OsStr::new),
+            )
+            .await;
+            let _ = out.write_all(&run.stdout);
+            let _ = err.write_all(&run.stderr);
+            u8::try_from(run.exit_code).unwrap_or(1)
+        }
+    }
 }
 
 /// The current UTC time as `YYYYMMDDTHHMMSSZ`.

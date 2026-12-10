@@ -1,0 +1,8 @@
+{
+  "authors": ["fixture"],
+  "files": {
+    "solution": ["add_two.py"],
+    "test": ["add_two_test.py"],
+    "example": [".meta/example.py"]
+  }
+}
