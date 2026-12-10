@@ -19,6 +19,11 @@ async fn the_jail_holds_only_its_own_variables() {
     let status = Command::new("git")
         .args(["init", "-q"])
         .current_dir(dir.path())
+        .env("GIT_CONFIG_COUNT", "2")
+        .env("GIT_CONFIG_KEY_0", "maintenance.auto")
+        .env("GIT_CONFIG_VALUE_0", "false")
+        .env("GIT_CONFIG_KEY_1", "gc.auto")
+        .env("GIT_CONFIG_VALUE_1", "0")
         .status()
         .unwrap();
     assert!(status.success());

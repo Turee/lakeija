@@ -286,12 +286,22 @@ fn git_in(
     dir: &Path,
     args: &[&str],
 ) -> Result<(), String> {
+    // Auto maintenance off, after any config the process environment holds.
+    let held: usize = env
+        .get("GIT_CONFIG_COUNT")
+        .and_then(|count| count.parse().ok())
+        .unwrap_or(0);
     let output = Command::new(git)
         .arg("-C")
         .arg(dir)
         .args(args)
         .env_clear()
         .envs(env.iter().filter(|(name, _)| !name.starts_with("LAKEIJA_")))
+        .env("GIT_CONFIG_COUNT", (held + 2).to_string())
+        .env(format!("GIT_CONFIG_KEY_{held}"), "maintenance.auto")
+        .env(format!("GIT_CONFIG_VALUE_{held}"), "false")
+        .env(format!("GIT_CONFIG_KEY_{}", held + 1), "gc.auto")
+        .env(format!("GIT_CONFIG_VALUE_{}", held + 1), "0")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
