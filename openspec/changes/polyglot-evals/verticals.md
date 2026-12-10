@@ -17,11 +17,11 @@ leaves `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D 
 
 | # | Vertical | Issue | Type | Tier | Verified with | Blocked by | Delivers |
 |---|----------|-------|------|------|---------------|------------|----------|
-| 1 | Jailed Python tests | TBD | AFK | hard | `tests/sandbox_test.rs`; existing baseline tests after the jail code moves | - | `lakeija-evals sandbox-test python`: pytest on a copy in a bwrap jail, no network, 180 s limit, 126 without a jail; Python and pytest in `flake.nix` |
-| 2 | Polyglot import and grading | TBD | AFK | medium | `tests/polyglot.rs` on a fresh benchmark fixture; `tests/tasks.rs`; a `lakeija`-arm end-to-end test with `ScriptedModel` | 1 | `polyglot import` (local source, pinned fetch, cache), exercise-to-task mapping, `polyglot grade` on solution files only, `check_timeout_secs`, `LAKEIJA_EVALS_BIN`, `lakeija-evals prove` |
-| 3 | Budget overrides and resumable runs | TBD | AFK | easy | `tests/cli.rs`, `tests/suite.rs`, summary unit tests | 2 | `--max-turns`, `--max-tokens`, `--max-wall-time-secs`, `--command-timeout-secs`; `--resume` that skips recorded attempts, reruns harness errors, refuses another model |
-| 4 | The parent-alone arm | TBD | AFK | medium | `tests/parent.rs` with a fake `claude`; summary unit tests; one real `parent-alone` attempt if the open question is answered yes | 3 | headless Claude Code in the copy with enforced tools and `test-python`, outcome mapping, parent tokens and cost in records and the summary, the CLI probe, opt-in parent arms |
-| 5 | The parent arm and the delegation shim | TBD | AFK | hard | `tests/parent.rs` with a fake `claude` and a fake `lakeija`; summary unit tests; README review | 4 | `parent` arm: only `lakeija run`, `lakeija resume` and `test-python`; the `delegate` shim (limit, log, key kept out of Claude); lakeija's side summed; README |
+| 1 | Jailed Python tests | #61 | AFK | hard | `tests/sandbox_test.rs`; existing baseline tests after the jail code moves | - | `lakeija-evals sandbox-test python`: pytest on a copy in a bwrap jail, no network, 180 s limit, 126 without a jail; Python and pytest in `flake.nix` |
+| 2 | Polyglot import and grading | #62 | AFK | medium | `tests/polyglot.rs` on a fresh benchmark fixture; `tests/tasks.rs`; a `lakeija`-arm end-to-end test with `ScriptedModel` | 1 | `polyglot import` (local source, pinned fetch, cache), exercise-to-task mapping, `polyglot grade` on solution files only, `check_timeout_secs`, `LAKEIJA_EVALS_BIN`, `lakeija-evals prove` |
+| 3 | Budget overrides and resumable runs | #63 | AFK | easy | `tests/cli.rs`, `tests/suite.rs`, summary unit tests | 2 | `--max-turns`, `--max-tokens`, `--max-wall-time-secs`, `--command-timeout-secs`; `--resume` that skips recorded attempts, reruns harness errors, refuses another model |
+| 4 | The parent-alone arm | #64 | AFK | medium | `tests/parent.rs` with a fake `claude`; summary unit tests; one real `parent-alone` attempt if the open question is answered yes | 3 | headless Claude Code in the copy with enforced tools and `test-python`, outcome mapping, parent tokens and cost in records and the summary, the CLI probe, opt-in parent arms |
+| 5 | The parent arm and the delegation shim | #65 | AFK | hard | `tests/parent.rs` with a fake `claude` and a fake `lakeija`; summary unit tests; README review | 4 | `parent` arm: only `lakeija run`, `lakeija resume` and `test-python`; the `delegate` shim (limit, log, key kept out of Claude); lakeija's side summed; README |
 
 ## 1. Jailed Python tests <a id="v1-jailed-python-tests"></a>
 
@@ -33,7 +33,7 @@ leaves `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D 
   writes, timeout, extra arguments, no-jail with a bwrap that fails); the existing
   `tests/baseline.rs` and `tests/arms.rs` unchanged and green
 - **Blocked by:** None
-- **Issue:** TBD
+- **Issue:** #61
 - **Specs:** polyglot-tasks: The test jail; The working directory stays as it was; Test output
   and exit code; Test time limit; No jail, no tests
 - **Human step:** None
@@ -65,7 +65,7 @@ one-shot bwrap jail over the copy, as design decision 4 says.
   `check_timeout_secs` and extra files; a `lakeija`-arm test with `ScriptedModel` that writes
   the solution, runs `test-python` and finishes, then passes the grader
 - **Blocked by:** 1
-- **Issue:** TBD
+- **Issue:** #62
 - **Specs:**
   - polyglot-tasks: Importing from a local source; Fetching at a pinned commit; No exercise in
     the repository; Where the tasks go; The task files of an exercise; The brief of an
@@ -97,7 +97,7 @@ design decision 2 says. `check.sh` is the one-line call of `polyglot grade`.
 - **Verified with:** `tests/cli.rs` and `tests/suite.rs` with `ScriptedModel`; summary unit
   tests for last-record-per-key
 - **Blocked by:** 2
-- **Issue:** TBD
+- **Issue:** #63
 - **Specs:** evals: Budget overrides; Resuming a run
 - **Human step:** None
 
@@ -119,7 +119,7 @@ design decision 2 says. `check.sh` is the one-line call of `polyglot grade`.
   `report` on an older `results.jsonl` line; summary unit tests; and, if the open question is
   answered yes, one real `parent-alone` attempt on a fixture task, reported in the sub-issue
 - **Blocked by:** 3
-- **Issue:** TBD
+- **Issue:** #64
 - **Specs:**
   - parent-arms: Starting the parent; The parent runs clean; The parent's environment and time
     limit; The parent-alone arm; The parent's commands (`test-python`); The parent's outcome;
@@ -155,7 +155,7 @@ parent's fields with `serde(default)`. The summary gets the "Parent" and "Tokens
   arguments and environment, writes a session with a canned `messages.jsonl`, and prints canned
   results; summary unit tests; a review of the README section
 - **Blocked by:** 4
-- **Issue:** TBD
+- **Issue:** #65
 - **Specs:**
   - parent-arms: The parent arm's tools; The parent arm's instructions; The parent's commands
     (`lakeija`); The shim runs lakeija; What lakeija gets through the shim; The delegation
