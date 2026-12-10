@@ -10,7 +10,10 @@
 pub mod attempt;
 pub mod baseline;
 pub mod cli;
+pub mod jail;
+pub mod language;
 pub mod measure;
+pub mod sandbox;
 pub mod suite;
 pub mod summary;
 pub mod task;

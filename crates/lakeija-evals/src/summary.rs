@@ -43,7 +43,7 @@ impl HostTools {
     pub fn detect() -> Self {
         // The jail sees these host directories at the same paths; its
         // bridge directory holds only lakeija's own commands.
-        let path = crate::baseline::system_path();
+        let path = crate::jail::system_path();
         let on_path = |name: &str| path.iter().any(|dir| dir.join(name).exists());
         Self {
             bash: first_line_of("bash").unwrap_or_else(|| "not found".into()),

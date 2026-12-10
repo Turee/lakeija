@@ -244,7 +244,8 @@ pub(crate) async fn run_script(
     }
 }
 
-/// Copy `from` to `to`, keeping permissions and symlinks.
+/// Copy `from` to `to`, keeping permissions and symlinks. Sockets, fifos and
+/// devices are left out: reading a fifo would block.
 pub(crate) fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
@@ -255,7 +256,7 @@ pub(crate) fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
             copy_dir(&entry.path(), &target)?;
         } else if kind.is_symlink() {
             std::os::unix::fs::symlink(std::fs::read_link(entry.path())?, &target)?;
-        } else {
+        } else if kind.is_file() {
             std::fs::copy(entry.path(), &target)?;
         }
     }

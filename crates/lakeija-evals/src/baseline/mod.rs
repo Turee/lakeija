@@ -4,7 +4,7 @@
 //!
 //! The jail (one per shell, restarted after a timeout or an `exit`):
 //! - no network, no host processes, a clean environment, no home;
-//! - read-only system directories ([`SYSTEM_DIRS`]);
+//! - read-only system directories ([`SYSTEM_DIRS`](crate::jail::SYSTEM_DIRS));
 //! - the attempt's copy read-write at `/work`, with its `.git` and
 //!   `lakeija.json` read-only;
 //! - `/task` read-only, written out by the harness before each command;
@@ -25,39 +25,16 @@ use std::sync::{Arc, Mutex, PoisonError};
 use async_trait::async_trait;
 use lakeija_agent::shell::{Shell, ShellFactory, ShellSettings, ShellSetupError};
 
+use crate::jail::find_program;
+
 pub use self::jail::BaselineShell;
 
 /// What the baseline's shell is called in the system prompt: "You work
 /// through one tool, `bash`: <this>. The project is at /work."
 pub const DESCRIPTION: &str = "a real bash in a sandbox, with no network";
 
-/// The host's system directories the jail sees read-only, where they exist.
-pub const SYSTEM_DIRS: &[&str] = &[
-    "/usr",
-    "/bin",
-    "/sbin",
-    "/lib",
-    "/lib64",
-    "/etc",
-    "/nix/store",
-    "/run/current-system",
-];
-
-/// The jail's `PATH` after the bridge's own directory, where they exist.
-const SYSTEM_PATH: &[&str] = &["/usr/bin", "/bin", "/run/current-system/sw/bin"];
-
 /// Where the bridge's executables are in the jail; first on its `PATH`.
 pub const BRIDGE_BIN: &str = "/run/lakeija/bin";
-
-/// The directories on the jail's `PATH` after [`BRIDGE_BIN`]: the system ones
-/// that exist on this host. They are the same paths inside the jail.
-pub fn system_path() -> Vec<PathBuf> {
-    SYSTEM_PATH
-        .iter()
-        .map(PathBuf::from)
-        .filter(|dir| dir.is_dir())
-        .collect()
-}
 
 /// The programs the jail needs, found on the harness's `PATH`.
 #[derive(Debug, Clone)]
@@ -156,19 +133,6 @@ pub(crate) fn note_failure(slot: &Mutex<Option<String>>, reason: &str) {
     slot.lock()
         .unwrap_or_else(PoisonError::into_inner)
         .get_or_insert_with(|| reason.to_owned());
-}
-
-/// `name` on `path`, resolved through its symlinks.
-fn find_program(path: &OsStr, name: &str) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    std::env::split_paths(path)
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(name))
-        .find(|candidate| {
-            std::fs::metadata(candidate)
-                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-        })
-        .and_then(|found| std::fs::canonicalize(found).ok())
 }
 
 /// Lexically normalised absolute `path`: `.` dropped and `..` applied, never

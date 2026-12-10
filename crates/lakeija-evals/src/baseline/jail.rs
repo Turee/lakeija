@@ -29,7 +29,8 @@ use tokio::sync::mpsc;
 
 use super::bridge::{self, Bridge, read_no_follow, write_new};
 use super::files::HostFiles;
-use super::{BRIDGE_BIN, Programs, SYSTEM_DIRS, note_failure, system_path};
+use super::{BRIDGE_BIN, Programs, note_failure};
+use crate::jail::{base_args, bwrap_error, exit_code, system_path};
 
 /// The bridge's request directory in the jail.
 const RPC: &str = "/run/lakeija/rpc";
@@ -192,19 +193,11 @@ impl BaselineShell {
 
     /// bwrap's arguments.
     fn bwrap_args(&self) -> Vec<std::ffi::OsString> {
-        let mut args: Vec<std::ffi::OsString> = Vec::new();
+        let mut args = base_args();
         let mut push = |words: &[&dyn AsRef<std::ffi::OsStr>]| {
             args.extend(words.iter().map(|word| word.as_ref().to_owned()));
         };
-        push(&[
-            &"--unshare-all",
-            &"--die-with-parent",
-            &"--new-session",
-            &"--as-pid-1",
-        ]);
-        for dir in SYSTEM_DIRS {
-            push(&[&"--ro-bind-try", dir, dir]);
-        }
+        push(&[&"--as-pid-1"]);
         push(&[&"--bind", &self.project, &"/work"]);
         for protected in [".git", "lakeija.json"] {
             let path = self.project.join(protected);
@@ -284,17 +277,10 @@ impl BaselineShell {
                 let _ = tokio::time::timeout(Duration::from_secs(5), jail.child.wait()).await;
                 // The stderr reader may still be copying bwrap's last words.
                 tokio::time::sleep(Duration::from_millis(50)).await;
-                let text = String::from_utf8_lossy(
-                    &jail.stderr.lock().unwrap_or_else(PoisonError::into_inner),
-                )
-                .into_owned();
+                let message =
+                    bwrap_error(&jail.stderr.lock().unwrap_or_else(PoisonError::into_inner));
                 kill(&mut jail).await;
-                Err(
-                    match text.lines().map(str::trim).find(|line| !line.is_empty()) {
-                        Some(line) => line.to_owned(),
-                        None => "bubblewrap (bwrap) could not set up the jail".to_owned(),
-                    },
-                )
+                Err(message)
             }
             Err(_) => {
                 kill(&mut jail).await;
@@ -368,15 +354,6 @@ fn read_capped(path: &Path) -> Vec<u8> {
     head.extend_from_slice(format!("\n[... {} bytes cut ...]\n", len - 2 * STREAM_CAP).as_bytes());
     head.extend_from_slice(&tail);
     head
-}
-
-/// The exit code of a process: its own, or 128 + the signal that ended it.
-fn exit_code(status: std::process::ExitStatus) -> i32 {
-    use std::os::unix::process::ExitStatusExt;
-    match status.signal() {
-        Some(signal) => 128 + signal,
-        None => status.code().unwrap_or(1),
-    }
 }
 
 #[async_trait]
