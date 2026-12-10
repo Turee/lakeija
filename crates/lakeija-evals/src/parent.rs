@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use crate::attempt::Arm;
+use crate::delegate::{DEFAULT_MAX_DELEGATIONS, Shim};
 use crate::jail::find_on_path;
 
 /// The parent model when `--parent-model` is not given.
@@ -45,6 +47,11 @@ pub struct ParentOptions {
     pub claude_bin: PathBuf,
     /// The first line of its `--version`, once probed.
     pub claude_version: Option<String>,
+    /// `--max-delegations`: lakeija calls per `parent` attempt.
+    pub max_delegations: u32,
+    /// `--lakeija-bin`, or the real `lakeija` as found; `None` looks for it
+    /// at each attempt.
+    pub lakeija_bin: Option<PathBuf>,
 }
 
 impl Default for ParentOptions {
@@ -55,17 +62,30 @@ impl Default for ParentOptions {
             max_budget_usd: None,
             claude_bin: PathBuf::from("claude"),
             claude_version: None,
+            max_delegations: DEFAULT_MAX_DELEGATIONS,
+            lakeija_bin: None,
         }
     }
 }
 
 /// The `parent-alone` arm's tools, and the rules that allow commands and file
 /// access: `Bash` only for `test-python`.
-const TOOLS: &str = "Bash,Read,Edit,Write,Glob,Grep";
-const ALLOWED: &str = "Bash(test-python:*),Read,Edit,Write,Glob,Grep";
+const ALONE_TOOLS: &str = "Bash,Read,Edit,Write,Glob,Grep";
+const ALONE_ALLOWED: &str = "Bash(test-python:*),Read,Edit,Write,Glob,Grep";
 
-/// The CLI's arguments for an attempt. The prompt goes on stdin.
-pub fn cli_args(options: &ParentOptions) -> Vec<String> {
+/// The `parent` arm's tools: no edit or write tool, and `Bash` only for
+/// `lakeija run`, `lakeija resume` and `test-python`.
+const PARENT_TOOLS: &str = "Bash,Read,Glob,Grep";
+const PARENT_ALLOWED: &str =
+    "Bash(lakeija run:*),Bash(lakeija resume:*),Bash(test-python:*),Read,Glob,Grep";
+
+/// The CLI's arguments for an attempt of `arm`. The prompt goes on stdin.
+pub fn cli_args(options: &ParentOptions, arm: Arm) -> Vec<String> {
+    let (tools, allowed) = if arm == Arm::Parent {
+        (PARENT_TOOLS, PARENT_ALLOWED)
+    } else {
+        (ALONE_TOOLS, ALONE_ALLOWED)
+    };
     let mut args: Vec<String> = [
         "-p",
         "--output-format",
@@ -82,9 +102,9 @@ pub fn cli_args(options: &ParentOptions) -> Vec<String> {
         "--permission-prompts",
         "none",
         "--tools",
-        TOOLS,
+        tools,
         "--allowedTools",
-        ALLOWED,
+        allowed,
     ]
     .iter()
     .map(|word| (*word).to_owned())
@@ -96,28 +116,105 @@ pub fn cli_args(options: &ParentOptions) -> Vec<String> {
     args
 }
 
-/// The prompt: the arm's instructions, then the task's brief.
-pub fn prompt(brief: &str) -> String {
-    let instructions = "You work alone in the current directory, which holds a small \
+/// The prompt: the arm's instructions, then the task's brief. `limit` is the
+/// `parent` arm's delegation limit.
+pub fn prompt(arm: Arm, limit: u32, brief: &str) -> String {
+    let instructions = if arm == Arm::Parent {
+        format!(
+            "You lead the work on a small project in the current directory, and lakeija, a \
+             coding agent, does it. You cannot edit files yourself. Get the work done by \
+             delegating it to lakeija with `lakeija run --dir . '<brief>'`, giving it a clear \
+             and complete brief as one quoted argument. lakeija works until it is done or has \
+             a question, which can take many minutes, and then prints one JSON result with \
+             its `outcome`, `reason` and `session`. Check the result with the shell command \
+             `test-python`, which runs the project's tests and takes pytest's arguments. \
+             When lakeija asks a question (outcome `ask`), or its work is not good enough, \
+             send it back with `lakeija resume <session> --dir . '<message>'`. You have at \
+             most {limit} lakeija calls in all, `run` and `resume` counted alike; a call past \
+             the limit of {limit} is refused. Do not write the solution yourself, and do not \
+             put it in a brief: say what is needed and let lakeija write it. You have no \
+             other commands. Stay inside the current directory. When the tests pass, or the \
+             calls are spent, stop and say in a sentence what was done."
+        )
+    } else {
+        "You work alone in the current directory, which holds a small \
          project. Do the task yourself: read the files, change them with your edit and \
          write tools, and check your work with the shell command `test-python`, which runs \
          the project's tests and takes pytest's arguments. You have no other commands. Stay \
          inside the current directory. When the tests pass, stop and say in a sentence what \
-         you did.";
+         you did."
+            .to_owned()
+    };
     format!("{instructions}\n\n---\n\n{brief}")
 }
 
-/// `bin/test-python`: the jailed tests of the working directory.
-pub fn write_commands(bin: &Path, evals_bin: &Path) -> std::io::Result<()> {
+/// `bin/test-python`, the jailed tests of the working directory, and with a
+/// shim `bin/lakeija`, the delegation shim.
+pub fn write_commands(bin: &Path, evals_bin: &Path, shim: Option<&Shim>) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(bin)?;
-    let script = format!(
-        "#!/bin/sh\nexec {} sandbox-test python \"$@\"\n",
-        shell_quote(&evals_bin.display().to_string())
-    );
-    let path = bin.join("test-python");
-    std::fs::write(&path, script)?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+    let evals = shell_quote(&evals_bin.display().to_string());
+    let mut scripts = vec![(
+        "test-python",
+        format!("#!/bin/sh\nexec {evals} sandbox-test python \"$@\"\n"),
+    )];
+    if let Some(shim) = shim {
+        let quote = |path: &Path| shell_quote(&path.display().to_string());
+        scripts.push((
+            "lakeija",
+            format!(
+                "#!/bin/sh\nexec {evals} delegate --state {} --work {} --lakeija-bin {} \
+                 --max-delegations {} -- \"$@\"\n",
+                quote(&shim.state),
+                quote(&shim.work),
+                quote(&shim.lakeija_bin),
+                shim.max_delegations
+            ),
+        ));
+    }
+    for (name, script) in scripts {
+        let path = bin.join(name);
+        std::fs::write(&path, script)?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
+}
+
+/// The real `lakeija`: `given` (`--lakeija-bin`) as found, else the one
+/// next to this program, else the one on `path`.
+pub fn find_lakeija(given: Option<&Path>, path: Option<&OsStr>) -> Result<PathBuf, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let runnable = |candidate: &Path| {
+        std::fs::metadata(candidate)
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    };
+    if let Some(given) = given {
+        let found = resolve(given, path);
+        return if runnable(&found) {
+            std::fs::canonicalize(&found).map_err(|error| {
+                format!(
+                    "the parent arm needs lakeija: `{}`: {error}",
+                    given.display()
+                )
+            })
+        } else {
+            Err(format!(
+                "the parent arm needs lakeija, and `{}` is not a program (--lakeija-bin)",
+                given.display()
+            ))
+        };
+    }
+    let next_to_us = crate::attempt::current_evals_bin()
+        .parent()
+        .map(|dir| dir.join("lakeija"))
+        .filter(|candidate| runnable(candidate));
+    next_to_us
+        .or_else(|| path.and_then(|path| find_on_path(path, "lakeija")))
+        .ok_or_else(|| {
+            "the parent arm needs lakeija, and none is next to lakeija-evals or on the PATH \
+             (give one with --lakeija-bin)"
+                .to_owned()
+        })
 }
 
 /// `text` as one word for `sh`.
@@ -126,8 +223,14 @@ fn shell_quote(text: &str) -> String {
 }
 
 /// The CLI's environment: the harness's without any `LAKEIJA_` variable, with
-/// `bin` first on the `PATH`.
-pub fn cli_env(env: &HashMap<String, String>, bin: &Path) -> Vec<(String, String)> {
+/// `bin` first on the `PATH`, and the CLI's shell commands allowed to run as
+/// long as the parent may (`timeout`): a delegation to a slow model, or the
+/// tests, outlast the CLI's default of two minutes.
+pub fn cli_env(
+    env: &HashMap<String, String>,
+    bin: &Path,
+    timeout: Duration,
+) -> Vec<(String, String)> {
     let mut path = bin.as_os_str().to_owned();
     if let Some(rest) = env.get("PATH").filter(|rest| !rest.is_empty()) {
         path.push(":");
@@ -135,13 +238,24 @@ pub fn cli_env(env: &HashMap<String, String>, bin: &Path) -> Vec<(String, String
     }
     let mut out: Vec<(String, String)> = env
         .iter()
-        .filter(|(name, _)| !name.starts_with("LAKEIJA_") && name.as_str() != "PATH")
+        .filter(|(name, _)| {
+            !name.starts_with("LAKEIJA_")
+                && !matches!(name.as_str(), "PATH" | BASH_DEFAULT | BASH_MAX)
+        })
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
     out.push(("PATH".into(), path.to_string_lossy().into_owned()));
+    let millis = timeout.as_millis().to_string();
+    out.push((BASH_DEFAULT.into(), millis.clone()));
+    out.push((BASH_MAX.into(), millis));
     out.sort();
     out
 }
+
+/// The Claude CLI's variables for the default and the longest time of a
+/// shell command, in milliseconds.
+const BASH_DEFAULT: &str = "BASH_DEFAULT_TIMEOUT_MS";
+const BASH_MAX: &str = "BASH_MAX_TIMEOUT_MS";
 
 /// The program `claude_bin` names: as given when it has a directory part,
 /// else looked up on `path`.
@@ -221,6 +335,7 @@ pub struct CliRun {
 /// at `options.timeout`. An error means the CLI could not be started.
 pub async fn run_cli(
     options: &ParentOptions,
+    arm: Arm,
     work: &Path,
     env: &[(String, String)],
     prompt: &str,
@@ -234,7 +349,7 @@ pub async fn run_cli(
     let bin = resolve(&options.claude_bin, path);
     let mut command = tokio::process::Command::new(&bin);
     command
-        .args(cli_args(options))
+        .args(cli_args(options, arm))
         .current_dir(work)
         .env_clear()
         .envs(env.iter().map(|(name, value)| (name, value)))
@@ -517,9 +632,10 @@ mod tests {
         .into_iter()
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .collect();
-        let out = cli_env(&env, Path::new("/attempt/bin"));
+        let out = cli_env(&env, Path::new("/attempt/bin"), Duration::from_secs(60));
         assert!(out.iter().all(|(name, _)| !name.starts_with("LAKEIJA_")));
         assert!(out.contains(&("PATH".into(), "/attempt/bin:/usr/bin".into())));
         assert!(out.contains(&("HOME".into(), "/h".into())));
+        assert!(out.contains(&("BASH_MAX_TIMEOUT_MS".into(), "60000".into())));
     }
 }
