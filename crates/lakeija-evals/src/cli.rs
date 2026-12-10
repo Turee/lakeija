@@ -14,6 +14,7 @@ use lakeija_config::{Dirs, ModelSettings};
 use crate::attempt::{Arm, BudgetOverrides, ModelSource, Plan};
 use crate::baseline::BaselineFactory;
 use crate::language;
+use crate::parent::{self, ParentOptions};
 use crate::polyglot;
 use crate::sandbox::{self, DEFAULT_TIMEOUT};
 use crate::suite::run_suite;
@@ -179,8 +180,11 @@ struct RunArgs {
     /// Run only this task; repeatable.
     #[arg(long, value_name = "NAME")]
     task: Vec<String>,
-    /// Run only this arm; repeatable. Default: both. The baseline needs
-    /// bubblewrap (bwrap) and user namespaces, and never runs without them.
+    /// Run only this arm; repeatable. Default: lakeija and baseline. The
+    /// baseline needs bubblewrap (bwrap) and user namespaces, and never runs
+    /// without them. `parent-alone` runs headless Claude Code on its own (the
+    /// `claude` CLI, logged in) and needs no lakeija model; the parent arms
+    /// run only when named.
     #[arg(long, value_enum)]
     arm: Vec<Arm>,
     /// Attempts per task and arm.
@@ -215,10 +219,43 @@ struct RunArgs {
     /// same model.
     #[arg(long)]
     resume: bool,
+    /// The parent's model, for the parent arms.
+    #[arg(long, value_name = "NAME", default_value = parent::DEFAULT_MODEL)]
+    parent_model: String,
+    /// Kill the parent, and everything it started, after this many seconds.
+    #[arg(long, value_name = "SECS", default_value_t = parent::DEFAULT_TIMEOUT.as_secs(),
+          value_parser = clap::value_parser!(u64).range(1..))]
+    parent_timeout_secs: u64,
+    /// Stop the parent at this money budget (the CLI's --max-budget-usd).
+    #[arg(long, value_name = "USD", value_parser = positive_usd)]
+    parent_max_budget_usd: Option<f64>,
+    /// The Claude CLI to run. Default: `claude` on the PATH.
+    #[arg(long, value_name = "PATH", default_value = "claude")]
+    claude_bin: PathBuf,
+}
+
+fn positive_usd(text: &str) -> Result<f64, String> {
+    match text.parse::<f64>() {
+        Ok(usd) if usd.is_finite() && usd > 0.0 => Ok(usd),
+        _ => Err(format!("`{text}` is not a positive amount of dollars")),
+    }
 }
 
 /// Builds the model source from the loaded model settings.
 pub type BuildModels<'a> = &'a dyn Fn(&ModelSettings) -> Result<Arc<dyn ModelSource>, String>;
+
+/// The model source of a run whose arms all have a parent: it names the
+/// parent's model and hands out no client.
+struct ParentOnly(String);
+
+impl ModelSource for ParentOnly {
+    fn model_name(&self) -> String {
+        self.0.clone()
+    }
+    fn client(&self, _: &str, _: Arm, _: u32) -> Arc<dyn lakeija_agent::model::ModelClient> {
+        unreachable!("an arm with a parent never asks for a lakeija model")
+    }
+}
 
 /// The crate's own tasks directory.
 fn default_tasks() -> PathBuf {
@@ -276,20 +313,47 @@ pub async fn run_cli(
         arms
     };
 
-    let dirs = Dirs::from_env(env);
-    // A scratch directory with no lakeija.json: the model is the home config's
-    // and the environment's, never a project's.
-    let scratch = match tempfile::tempdir() {
-        Ok(dir) => dir,
-        Err(error) => return fail(format!("cannot make a temporary directory: {error}")),
+    // The parent arms need the Claude CLI: look at it before anything is set up.
+    let mut parent_options = ParentOptions {
+        model: args.parent_model.clone(),
+        timeout: std::time::Duration::from_secs(args.parent_timeout_secs),
+        max_budget_usd: args.parent_max_budget_usd,
+        claude_bin: args.claude_bin.clone(),
+        claude_version: None,
     };
-    let mut settings = match lakeija_config::load(env, &dirs, scratch.path(), &shadowed) {
-        Ok(config) => config.model,
-        Err(error) => return fail(error.to_string()),
-    };
-    if let Some(model) = &args.model {
-        settings.model.clone_from(model);
+    if arms.iter().any(|arm| arm.has_parent()) {
+        match parent::probe(&parent_options, env.get("PATH").map(std::ffi::OsStr::new)).await {
+            Ok(version) => parent_options.claude_version = Some(version),
+            Err(message) => return fail(message),
+        }
     }
+
+    let dirs = Dirs::from_env(env);
+    // Without an arm that runs lakeija, no lakeija model is needed: the run's
+    // model is the parent's.
+    let needs_lakeija = arms.iter().any(|arm| arm.runs_lakeija());
+    let settings = if needs_lakeija {
+        // A scratch directory with no lakeija.json: the model is the home
+        // config's and the environment's, never a project's.
+        let scratch = match tempfile::tempdir() {
+            Ok(dir) => dir,
+            Err(error) => return fail(format!("cannot make a temporary directory: {error}")),
+        };
+        let mut settings = match lakeija_config::load(env, &dirs, scratch.path(), &shadowed) {
+            Ok(config) => config.model,
+            Err(error) => return fail(error.to_string()),
+        };
+        if let Some(model) = &args.model {
+            settings.model.clone_from(model);
+        }
+        Some(settings)
+    } else {
+        None
+    };
+    let run_model = settings.as_ref().map_or_else(
+        || args.parent_model.clone(),
+        |settings| settings.model.clone(),
+    );
     if args.resume {
         let Some(dir) = &args.out else {
             return fail("--resume needs --out <dir>, the directory of the run to continue".into());
@@ -304,18 +368,26 @@ pub async fn run_cli(
                 ));
             }
         };
-        if let Some(other) = records.iter().find(|record| record.model != settings.model) {
+        // The parent's own records name the parent's model, in every run.
+        if let Some(other) = records
+            .iter()
+            .filter(|record| record.arm.runs_lakeija() == needs_lakeija)
+            .find(|record| record.model != run_model)
+        {
             return fail(format!(
                 "--resume: {} was started with model `{}`, and this run uses `{}`",
                 dir.display(),
                 other.model,
-                settings.model
+                run_model
             ));
         }
     }
-    let models = match build_models(&settings) {
-        Ok(models) => models,
-        Err(message) => return fail(message),
+    let models = match &settings {
+        Some(settings) => match build_models(settings) {
+            Ok(models) => models,
+            Err(message) => return fail(message),
+        },
+        None => Arc::new(ParentOnly(run_model.clone())),
     };
 
     let tasks_dir = args.tasks.clone().unwrap_or_else(default_tasks);
@@ -364,6 +436,7 @@ pub async fn run_cli(
         max_wall_time_secs: args.max_wall_time_secs,
         command_timeout_secs: args.command_timeout_secs,
     };
+    plan.parent = parent_options;
     plan.env = env.clone();
     plan.dirs = dirs;
     let records = run_suite(Arc::new(plan), models, &out_dir, |record| {
@@ -379,10 +452,16 @@ pub async fn run_cli(
             .as_ref()
             .map(|path| format!(" (kept {})", path.display()))
             .unwrap_or_default();
+        // An arm with a parent is as long as its parent ran.
+        let wall = if record.arm.has_parent() {
+            record.parent_wall_time_secs
+        } else {
+            record.wall_time_secs
+        };
         let _ = writeln!(
             err,
-            "{} {} #{}: {} [{}] in {:.1}s{kept}",
-            record.task, record.arm, record.attempt, verdict, record.outcome, record.wall_time_secs
+            "{} {} #{}: {} [{}] in {wall:.1}s{kept}",
+            record.task, record.arm, record.attempt, verdict, record.outcome
         );
     })
     .await;
@@ -419,9 +498,11 @@ fn report(args: &ReportArgs, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let mut skipped = 0;
     let mut hosts = Vec::new();
     for dir in &args.dirs {
+        let info = RunInfo::read(dir);
         hosts.push(HostEntry {
             source: dir.display().to_string(),
-            tools: RunInfo::read(dir).map(|info| info.host),
+            tools: info.as_ref().map(|info| info.host.clone()),
+            parent: info.and_then(|info| info.parent),
         });
         let path = dir.join("results.jsonl");
         match read_results(&path) {

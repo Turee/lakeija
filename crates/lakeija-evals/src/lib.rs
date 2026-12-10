@@ -13,6 +13,7 @@ pub mod cli;
 pub mod jail;
 pub mod language;
 pub mod measure;
+pub mod parent;
 pub mod polyglot;
 pub mod sandbox;
 pub mod suite;

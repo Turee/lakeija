@@ -281,6 +281,7 @@ async fn report_lists_each_directorys_host_tools() {
         arms: vec![Arm::Lakeija],
         model: "small".into(),
         repeat: 1,
+        parent: None,
     }
     .write(fake.path())
     .unwrap();
@@ -375,6 +376,7 @@ fn summary_md_is_pinned() {
             perl: false,
             bwrap: "bubblewrap 0.11.0".into(),
         }),
+        parent: None,
     }];
     let md = Summary::build(&records, host).to_markdown();
     let expected = include_str!("snapshots/summary.md");

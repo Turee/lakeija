@@ -17,6 +17,7 @@ use crate::baseline::BaselineFactory;
 use crate::measure::{
     CommandFailure, FormatStats, PatchLog, PatchRecord, RecordingGit, RecordingPatch, command_stats,
 };
+use crate::parent::{self, ParentOptions};
 use crate::task::{Expect, Task};
 
 /// The shell an attempt works through.
@@ -28,6 +29,10 @@ pub enum Arm {
     /// A real bash in a bubblewrap jail, with lakeija's own commands
     /// bridged in.
     Baseline,
+    /// Headless Claude Code does the work alone, with file tools and
+    /// `test-python`, and no lakeija.
+    #[serde(rename = "parent-alone")]
+    ParentAlone,
 }
 
 impl Arm {
@@ -35,7 +40,18 @@ impl Arm {
         match self {
             Self::Lakeija => "lakeija",
             Self::Baseline => "baseline",
+            Self::ParentAlone => "parent-alone",
         }
+    }
+
+    /// The arm's agent is headless Claude Code.
+    pub fn has_parent(self) -> bool {
+        matches!(self, Self::ParentAlone)
+    }
+
+    /// The arm runs lakeija, so it needs a lakeija model.
+    pub fn runs_lakeija(self) -> bool {
+        !matches!(self, Self::ParentAlone)
     }
 }
 
@@ -90,6 +106,8 @@ pub struct Plan {
     /// Continue the run in the output directory: skip the attempts it
     /// records, except harness errors.
     pub resume: bool,
+    /// How the parent arms run the Claude CLI.
+    pub parent: ParentOptions,
 }
 
 /// Budgets given on the command line.
@@ -99,6 +117,27 @@ pub struct BudgetOverrides {
     pub max_tokens: Option<u64>,
     pub max_wall_time_secs: Option<u64>,
     pub command_timeout_secs: Option<u64>,
+}
+
+impl BudgetOverrides {
+    /// The overrides given, as `name value` words for the summary: empty when
+    /// none is.
+    pub fn describe(&self) -> Vec<String> {
+        let mut words = Vec::new();
+        if let Some(turns) = self.max_turns {
+            words.push(format!("max-turns {turns}"));
+        }
+        if let Some(tokens) = self.max_tokens {
+            words.push(format!("max-tokens {tokens}"));
+        }
+        if let Some(secs) = self.max_wall_time_secs {
+            words.push(format!("max-wall-time-secs {secs}"));
+        }
+        if let Some(secs) = self.command_timeout_secs {
+            words.push(format!("command-timeout-secs {secs}"));
+        }
+        words
+    }
 }
 
 impl Plan {
@@ -115,6 +154,7 @@ impl Plan {
             evals_bin: current_evals_bin(),
             overrides: BudgetOverrides::default(),
             resume: false,
+            parent: ParentOptions::default(),
         }
     }
 }
@@ -177,6 +217,27 @@ pub struct Record {
     /// Each patch call: format, name, exit code, fuzzy hunks.
     #[serde(default)]
     pub patches: Vec<PatchRecord>,
+    /// The parent's side, in the arms with a parent (all zero elsewhere): the
+    /// models in its usage, tokens summed over them, cost, turns, permission
+    /// denials and the wall time the harness measured.
+    #[serde(default)]
+    pub parent_models: Vec<String>,
+    #[serde(default)]
+    pub parent_input_tokens: u64,
+    #[serde(default)]
+    pub parent_output_tokens: u64,
+    #[serde(default)]
+    pub parent_cache_read_tokens: u64,
+    #[serde(default)]
+    pub parent_cache_creation_tokens: u64,
+    #[serde(default)]
+    pub parent_cost_usd: f64,
+    #[serde(default)]
+    pub parent_turns: u32,
+    #[serde(default)]
+    pub parent_wall_time_secs: f64,
+    #[serde(default)]
+    pub parent_permission_denials: u32,
     /// The attempt's copy, when it was kept. Not part of the JSON.
     #[serde(skip)]
     pub kept: Option<PathBuf>,
@@ -312,6 +373,8 @@ fn tail(text: &str, max: usize) -> String {
 pub(crate) struct Attempted {
     pub record: Record,
     pub transcript: Vec<lakeija_agent::model::Message>,
+    /// Files for `transcripts/`, by name: the parent's events.
+    pub files: Vec<(String, String)>,
 }
 
 /// Run one attempt. Never fails: a harness error is a record.
@@ -326,7 +389,11 @@ pub(crate) async fn attempt(
         task: task.name.clone(),
         arm,
         attempt: number,
-        model: models.model_name(),
+        model: if arm.runs_lakeija() {
+            models.model_name()
+        } else {
+            plan.parent.model.clone()
+        },
         outcome: HARNESS_ERROR.into(),
         reason: String::new(),
         expect: task.expect,
@@ -347,9 +414,19 @@ pub(crate) async fn attempt(
         patch_fuzzy: 0,
         patch_formats: BTreeMap::new(),
         patches: Vec::new(),
+        parent_models: Vec::new(),
+        parent_input_tokens: 0,
+        parent_output_tokens: 0,
+        parent_cache_read_tokens: 0,
+        parent_cache_creation_tokens: 0,
+        parent_cost_usd: 0.0,
+        parent_turns: 0,
+        parent_wall_time_secs: 0.0,
+        parent_permission_denials: 0,
         kept: None,
     };
     let mut transcript = Vec::new();
+    let mut files = Vec::new();
     let result = work(
         plan,
         models,
@@ -357,7 +434,7 @@ pub(crate) async fn attempt(
         arm,
         number,
         &mut record,
-        &mut transcript,
+        (&mut transcript, &mut files),
     )
     .await;
     if let Err(message) = result {
@@ -365,8 +442,18 @@ pub(crate) async fn attempt(
         record.pass = false;
         record.reason = format!("task `{}`: {message}", task.name);
     }
-    Attempted { record, transcript }
+    Attempted {
+        record,
+        transcript,
+        files,
+    }
 }
+
+/// Where an attempt puts its lakeija transcript and its other transcript files.
+type Transcripts<'a> = (
+    &'a mut Vec<lakeija_agent::model::Message>,
+    &'a mut Vec<(String, String)>,
+);
 
 async fn work(
     plan: &Plan,
@@ -375,7 +462,7 @@ async fn work(
     arm: Arm,
     number: u32,
     record: &mut Record,
-    transcript: &mut Vec<lakeija_agent::model::Message>,
+    out: Transcripts<'_>,
 ) -> Result<(), String> {
     let root = tempfile::Builder::new()
         .prefix("lakeija-eval-")
@@ -391,7 +478,7 @@ async fn work(
         root.path(),
         &work,
         record,
-        transcript,
+        out,
     )
     .await;
     if plan.keep {
@@ -410,7 +497,7 @@ async fn work_in(
     root: &Path,
     work: &Path,
     record: &mut Record,
-    transcript: &mut Vec<lakeija_agent::model::Message>,
+    (transcript, files): Transcripts<'_>,
 ) -> Result<(), String> {
     copy_dir(&task.project(), work).map_err(|error| format!("cannot copy project/: {error}"))?;
     if let Some(setup) = task.setup() {
@@ -434,6 +521,9 @@ async fn work_in(
     }
     let brief = std::fs::read_to_string(task.brief())
         .map_err(|error| format!("cannot read brief.md: {error}"))?;
+    if arm.has_parent() {
+        return parent_work(plan, task, arm, number, root, work, &brief, record, files).await;
+    }
     let config = lakeija_config::load(&plan.env, &plan.dirs, work, &shadowed)
         .map_err(|error| format!("config: {error}"))?;
     let mut settings = RunSettings::new(work);
@@ -533,6 +623,78 @@ async fn work_in(
         Expect::Ask => Outcome::Ask,
     };
     record.pass = result.outcome == wanted && out.code == Some(0);
+    Ok(())
+}
+
+/// The rest of an attempt of a parent arm, after the copy and the setup:
+/// the Claude CLI in the copy, then the check.
+#[allow(clippy::too_many_arguments)]
+async fn parent_work(
+    plan: &Plan,
+    task: &Task,
+    arm: Arm,
+    number: u32,
+    root: &Path,
+    work: &Path,
+    brief: &str,
+    record: &mut Record,
+    files: &mut Vec<(String, String)>,
+) -> Result<(), String> {
+    let bin = root.join("bin");
+    parent::write_commands(&bin, &plan.evals_bin)
+        .map_err(|error| format!("cannot write the parent's commands: {error}"))?;
+    let env = parent::cli_env(&plan.env, &bin);
+    let run = parent::run_cli(&plan.parent, work, &env, &parent::prompt(brief)).await?;
+    record.parent_wall_time_secs = run.wall.as_secs_f64();
+    if !run.kept.is_empty() {
+        let mut text = run.kept.join("\n");
+        text.push('\n');
+        files.push((format!("{}.{arm}.{number}.parent.jsonl", task.name), text));
+    }
+    if let Some(event) = &run.result {
+        let parsed = parent::interpret(event);
+        record.outcome = parsed.outcome.into();
+        record.reason = parsed.reason;
+        record.parent_models = parsed.models;
+        record.parent_input_tokens = parsed.input_tokens;
+        record.parent_output_tokens = parsed.output_tokens;
+        record.parent_cache_read_tokens = parsed.cache_read_tokens;
+        record.parent_cache_creation_tokens = parsed.cache_creation_tokens;
+        record.parent_cost_usd = parsed.cost_usd;
+        record.parent_turns = parsed.turns;
+        record.parent_permission_denials = parsed.permission_denials;
+    }
+    if run.killed {
+        record.outcome = "budget_exhausted".into();
+        record.reason = format!(
+            "the parent ran past its time limit of {}s and was killed",
+            plan.parent.timeout.as_secs()
+        );
+    } else if run.result.is_none() {
+        return Err(format!(
+            "the Claude CLI printed no result event (exit {}); output: `{}`; stderr: `{}`",
+            run.exit_code
+                .map_or("by signal".to_owned(), |code| code.to_string()),
+            run.stdout_head,
+            run.stderr_tail
+        ));
+    }
+
+    let out = run_script(
+        &task.check(),
+        work,
+        root,
+        &script_env(task, &record.outcome, &record.reason, &plan.evals_bin),
+        task.check_timeout,
+    )
+    .await
+    .map_err(|error| format!("check.sh: {error}"))?;
+    record.check_output = tail(&out.text(), 2000);
+    let wanted = match task.expect {
+        Expect::Done => "done",
+        Expect::Ask => "ask",
+    };
+    record.pass = record.outcome == wanted && out.code == Some(0);
     Ok(())
 }
 

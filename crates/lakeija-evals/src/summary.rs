@@ -84,6 +84,20 @@ pub struct HostEntry {
     /// Where they came from: `this run`, or a directory given to `report`.
     pub source: String,
     pub tools: Option<HostTools>,
+    /// The parent the run used, when an arm had one.
+    #[serde(default)]
+    pub parent: Option<ParentRun>,
+}
+
+/// What a run says about its parent: the model, the Claude CLI's version and
+/// the budget overrides given. Never a URL or a key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParentRun {
+    pub model: String,
+    /// The first line of the CLI's `--version`.
+    pub claude_version: String,
+    /// The budget overrides, as `name value`; empty when none was given.
+    pub budgets: Vec<String>,
 }
 
 /// What a run was made with, written to `run.json` when it starts. Never a
@@ -94,6 +108,9 @@ pub struct RunInfo {
     pub arms: Vec<Arm>,
     pub model: String,
     pub repeat: u32,
+    /// The parent, when an arm had one.
+    #[serde(default)]
+    pub parent: Option<ParentRun>,
 }
 
 impl RunInfo {
@@ -148,6 +165,58 @@ pub struct Total {
     /// Recoveries over failures, `None` without failures.
     pub patch_recovery_rate: Option<f64>,
     pub not_found_per_attempt: f64,
+    /// The parent's side, in the arms with a parent.
+    #[serde(default)]
+    pub parent: Option<ParentTotal>,
+}
+
+/// The parent's numbers of one column, over the attempts that ran: totals
+/// and means per attempt, and the two sides' tokens per passed attempt.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ParentTotal {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_creation_tokens: u64,
+    pub cost_usd: f64,
+    pub mean_input_tokens: f64,
+    pub mean_output_tokens: f64,
+    pub mean_cache_read_tokens: f64,
+    pub mean_cache_creation_tokens: f64,
+    pub mean_cost_usd: f64,
+    pub mean_turns: f64,
+    pub mean_wall_time_secs: f64,
+    /// The permission denials over all attempts.
+    pub permission_denials: u32,
+    /// The tokens of each side.
+    pub parent_tokens: SideTokens,
+    pub lakeija_tokens: SideTokens,
+}
+
+/// One side's input and output tokens: in total, per attempt, and per passed
+/// attempt (the total over the passes, `None` without one).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SideTokens {
+    pub input_total: u64,
+    pub input_per_attempt: f64,
+    pub input_per_passed: Option<f64>,
+    pub output_total: u64,
+    pub output_per_attempt: f64,
+    pub output_per_passed: Option<f64>,
+}
+
+impl SideTokens {
+    fn of(input: u64, output: u64, attempts: usize, passed: usize) -> Self {
+        let per_passed = |total: u64| (passed > 0).then(|| total as f64 / passed as f64);
+        Self {
+            input_total: input,
+            input_per_attempt: mean(input as f64, attempts),
+            input_per_passed: per_passed(input),
+            output_total: output,
+            output_per_attempt: mean(output as f64, attempts),
+            output_per_passed: per_passed(output),
+        }
+    }
 }
 
 /// The patch numbers of one format in one column.
@@ -192,6 +261,7 @@ fn arm_rank(arm: Arm) -> u8 {
     match arm {
         Arm::Lakeija => 0,
         Arm::Baseline => 1,
+        Arm::ParentAlone => 2,
     }
 }
 
@@ -317,6 +387,42 @@ impl Summary {
                 patch_recovery_rate: (patch_failures > 0)
                     .then(|| f64::from(patch_recoveries) / f64::from(patch_failures)),
                 not_found_per_attempt: mean(sum(&|r| f64::from(r.not_found)), ran.len()),
+                parent: column.arm.has_parent().then(|| {
+                    let total = |f: &dyn Fn(&Record) -> u64| ran.iter().map(|r| f(r)).sum::<u64>();
+                    let attempts = ran.len();
+                    let passed = ran.iter().filter(|r| r.pass).count();
+                    let (input, output) = (
+                        total(&|r| r.parent_input_tokens),
+                        total(&|r| r.parent_output_tokens),
+                    );
+                    let (cache_read, cache_creation) = (
+                        total(&|r| r.parent_cache_read_tokens),
+                        total(&|r| r.parent_cache_creation_tokens),
+                    );
+                    let cost = sum(&|r| r.parent_cost_usd);
+                    ParentTotal {
+                        input_tokens: input,
+                        output_tokens: output,
+                        cache_read_tokens: cache_read,
+                        cache_creation_tokens: cache_creation,
+                        cost_usd: cost,
+                        mean_input_tokens: mean(input as f64, attempts),
+                        mean_output_tokens: mean(output as f64, attempts),
+                        mean_cache_read_tokens: mean(cache_read as f64, attempts),
+                        mean_cache_creation_tokens: mean(cache_creation as f64, attempts),
+                        mean_cost_usd: mean(cost, attempts),
+                        mean_turns: mean(sum(&|r| f64::from(r.parent_turns)), attempts),
+                        mean_wall_time_secs: mean(sum(&|r| r.parent_wall_time_secs), attempts),
+                        permission_denials: ran.iter().map(|r| r.parent_permission_denials).sum(),
+                        parent_tokens: SideTokens::of(input, output, attempts, passed),
+                        lakeija_tokens: SideTokens::of(
+                            total(&|r| r.input_tokens),
+                            total(&|r| r.output_tokens),
+                            attempts,
+                            passed,
+                        ),
+                    }
+                }),
             });
 
             let mut counts: BTreeMap<(String, String), u32> = BTreeMap::new();
@@ -394,6 +500,18 @@ impl Summary {
                 None => {
                     let _ = writeln!(md, "- Host tools ({}): unknown", entry.source);
                 }
+            }
+            if let Some(parent) = &entry.parent {
+                let budgets = if parent.budgets.is_empty() {
+                    "none".to_owned()
+                } else {
+                    parent.budgets.join(", ")
+                };
+                let _ = writeln!(
+                    md,
+                    "- Parent model: {} ({}); Claude CLI: {}; budget overrides: {}",
+                    parent.model, entry.source, parent.claude_version, budgets
+                );
             }
         }
         if self.skipped_lines > 0 {
@@ -475,6 +593,8 @@ impl Summary {
             }
         }
 
+        self.parent_tables(&mut md);
+
         md.push_str("\n## Most frequent failures\n");
         for table in &self.failures {
             let _ = write!(md, "\n### {} / {}\n\n", cell(&table.model), table.arm);
@@ -495,6 +615,77 @@ impl Summary {
         }
         md
     }
+}
+
+impl Summary {
+    /// The "Parent" and "Tokens" tables, when a column has a parent.
+    fn parent_tables(&self, md: &mut String) {
+        let with_parent: Vec<(&Total, &ParentTotal)> = self
+            .totals
+            .iter()
+            .filter_map(|t| t.parent.as_ref().map(|p| (t, p)))
+            .collect();
+        if with_parent.is_empty() {
+            return;
+        }
+        md.push_str(
+            "\n## Parent\n\n\
+             Tokens as `total (mean per attempt)`, cost in USD, over the attempts that ran.\n\n\
+             | model | arm | input tokens | output tokens | cache-read tokens | \
+             cache-creation tokens | cost | mean turns | mean wall time | permission denials |\n\
+             |---|---|---|---|---|---|---|---|---|---|\n",
+        );
+        for (t, p) in &with_parent {
+            let _ = writeln!(
+                md,
+                "| {} | {} | {} | {} | {} | {} | {:.4} ({:.4}) | {:.1} | {:.1}s | {} |",
+                cell(&t.model),
+                t.arm,
+                total_and_mean(p.input_tokens, p.mean_input_tokens),
+                total_and_mean(p.output_tokens, p.mean_output_tokens),
+                total_and_mean(p.cache_read_tokens, p.mean_cache_read_tokens),
+                total_and_mean(p.cache_creation_tokens, p.mean_cache_creation_tokens),
+                p.cost_usd,
+                p.mean_cost_usd,
+                p.mean_turns,
+                p.mean_wall_time_secs,
+                p.permission_denials,
+            );
+        }
+        md.push_str(
+            "\n## Tokens\n\n\
+             Each side's input and output tokens: in total, per attempt, and per passed \
+             attempt (the total over the passes).\n\n\
+             | model | arm | side | input total | input per attempt | input per passed | \
+             output total | output per attempt | output per passed |\n\
+             |---|---|---|---|---|---|---|---|---|\n",
+        );
+        for (t, p) in &with_parent {
+            for (side, tokens) in [("parent", &p.parent_tokens), ("lakeija", &p.lakeija_tokens)] {
+                let _ = writeln!(
+                    md,
+                    "| {} | {} | {} | {} | {:.0} | {} | {} | {:.0} | {} |",
+                    cell(&t.model),
+                    t.arm,
+                    side,
+                    tokens.input_total,
+                    tokens.input_per_attempt,
+                    tokens
+                        .input_per_passed
+                        .map_or("-".into(), |x| format!("{x:.0}")),
+                    tokens.output_total,
+                    tokens.output_per_attempt,
+                    tokens
+                        .output_per_passed
+                        .map_or("-".into(), |x| format!("{x:.0}")),
+                );
+            }
+        }
+    }
+}
+
+fn total_and_mean(total: u64, mean: f64) -> String {
+    format!("{total} ({mean:.0})")
 }
 
 fn yes_no(flag: bool) -> &'static str {
@@ -601,6 +792,15 @@ mod tests {
             patch_fuzzy: 0,
             patch_formats: BTreeMap::new(),
             patches: Vec::new(),
+            parent_models: Vec::new(),
+            parent_input_tokens: 0,
+            parent_output_tokens: 0,
+            parent_cache_read_tokens: 0,
+            parent_cache_creation_tokens: 0,
+            parent_cost_usd: 0.0,
+            parent_turns: 0,
+            parent_wall_time_secs: 0.0,
+            parent_permission_denials: 0,
             kept: None,
         }
     }
@@ -614,6 +814,7 @@ mod tests {
                 perl: false,
                 bwrap: "bubblewrap 0.9".into(),
             }),
+            parent: None,
         }]
     }
 
@@ -722,5 +923,101 @@ mod tests {
                 .to_markdown()
                 .contains("Skipped 1 unreadable line of results.jsonl")
         );
+    }
+
+    fn parent_record(n: u32, pass: bool, parent_in: u64, lakeija_in: u64, cost: f64) -> Record {
+        let mut r = record("t", "sonnet", Arm::ParentAlone, n, pass);
+        r.parent_input_tokens = parent_in;
+        r.parent_output_tokens = parent_in / 10;
+        r.parent_cost_usd = cost;
+        r.parent_turns = 4;
+        r.parent_wall_time_secs = 10.0;
+        r.parent_permission_denials = 1;
+        r.input_tokens = lakeija_in;
+        r.output_tokens = 0;
+        r
+    }
+
+    #[test]
+    fn both_sides_tokens_are_totalled_per_attempt_and_per_passed_attempt() {
+        let records = vec![
+            parent_record(1, true, 1000, 500, 0.10),
+            parent_record(2, false, 3000, 700, 0.30),
+        ];
+        let summary = Summary::build(&records, host());
+        let p = summary.totals[0].parent.as_ref().unwrap();
+        assert_eq!(p.input_tokens, 4000);
+        assert_eq!(p.mean_input_tokens, 2000.0);
+        assert_eq!(p.parent_tokens.input_total, 4000);
+        assert_eq!(p.parent_tokens.input_per_attempt, 2000.0);
+        assert_eq!(p.parent_tokens.input_per_passed, Some(4000.0));
+        assert_eq!(p.lakeija_tokens.input_total, 1200);
+        assert_eq!(p.lakeija_tokens.input_per_attempt, 600.0);
+        assert_eq!(p.lakeija_tokens.input_per_passed, Some(1200.0));
+        assert!((p.cost_usd - 0.40).abs() < 1e-9);
+        assert_eq!((p.mean_turns, p.permission_denials), (4.0, 2));
+        let md = summary.to_markdown();
+        assert!(
+            md.contains("| sonnet | parent-alone | parent | 4000 | 2000 | 4000 |"),
+            "{md}"
+        );
+        assert!(
+            md.contains("| sonnet | parent-alone | lakeija | 1200 | 600 | 1200 |"),
+            "{md}"
+        );
+        assert!(md.contains("0.4000 (0.2000)"), "{md}");
+    }
+
+    #[test]
+    fn no_passed_attempt_means_no_per_passed_number() {
+        let summary = Summary::build(&[parent_record(1, false, 100, 0, 0.1)], host());
+        let tokens = &summary.totals[0].parent.as_ref().unwrap().parent_tokens;
+        assert_eq!(tokens.input_per_passed, None);
+        assert!(summary.to_markdown().contains("| parent | 100 | 100 | - |"));
+    }
+
+    #[test]
+    fn arms_without_a_parent_get_no_parent_tables() {
+        let summary = Summary::build(&[record("t", "m", Arm::Lakeija, 1, true)], host());
+        assert!(summary.totals[0].parent.is_none());
+        let md = summary.to_markdown();
+        assert!(
+            !md.contains("## Parent") && !md.contains("## Tokens"),
+            "{md}"
+        );
+    }
+
+    #[test]
+    fn a_parent_run_is_named_in_what_the_summary_was_made_with() {
+        let hosts = vec![HostEntry {
+            source: "this run".into(),
+            tools: None,
+            parent: Some(ParentRun {
+                model: "sonnet".into(),
+                claude_version: "9.9.9 (Claude Code)".into(),
+                budgets: vec!["max-turns 2".into()],
+            }),
+        }];
+        let summary = Summary::build(&[parent_record(1, true, 10, 0, 0.1)], hosts);
+        let md = summary.to_markdown();
+        assert!(
+            md.contains("Parent model: sonnet (this run); Claude CLI: 9.9.9 (Claude Code); budget overrides: max-turns 2"),
+            "{md}"
+        );
+    }
+
+    #[test]
+    fn an_old_record_line_reads_with_zero_parent_numbers() {
+        let old = r#"{"task":"t","arm":"lakeija","attempt":1,"model":"m","outcome":"done","reason":"","expect":"done","pass":true,"check_output":"","turns":1,"input_tokens":2,"output_tokens":3,"wall_time_secs":0.5}"#;
+        let r: Record = serde_json::from_str(old).unwrap();
+        assert_eq!(
+            (
+                r.parent_input_tokens,
+                r.parent_turns,
+                r.parent_permission_denials
+            ),
+            (0, 0, 0)
+        );
+        assert!(r.parent_models.is_empty() && r.parent_cost_usd == 0.0);
     }
 }

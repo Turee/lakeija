@@ -10,8 +10,35 @@ use tokio::task::JoinSet;
 
 use crate::attempt::{Arm, ModelSource, Plan, Record, attempt};
 use crate::summary::{
-    HostEntry, HostTools, RunInfo, Summary, last_per_attempt, read_results, write_summary,
+    HostEntry, HostTools, ParentRun, RunInfo, Summary, last_per_attempt, read_results,
+    write_summary,
 };
+
+/// The model a run is started with: lakeija's, or the parent's when no arm
+/// runs lakeija.
+fn run_model(plan: &Plan, models: &dyn ModelSource) -> String {
+    if plan.arms.iter().any(|arm| arm.runs_lakeija()) {
+        models.model_name()
+    } else {
+        plan.parent.model.clone()
+    }
+}
+
+/// What the summary says about the parent, when an arm has one.
+fn parent_run(plan: &Plan) -> Option<ParentRun> {
+    plan.arms
+        .iter()
+        .any(|arm| arm.has_parent())
+        .then(|| ParentRun {
+            model: plan.parent.model.clone(),
+            claude_version: plan
+                .parent
+                .claude_version
+                .clone()
+                .unwrap_or_else(|| "unknown".into()),
+            budgets: plan.overrides.describe(),
+        })
+}
 
 /// Run every task x arm x repeat of `plan`, at most `plan.jobs` at a time.
 /// Each record is appended to `out/results.jsonl` and its transcript written
@@ -29,8 +56,9 @@ pub async fn run_suite(
     RunInfo {
         host: host.clone(),
         arms: plan.arms.clone(),
-        model: models.model_name(),
+        model: run_model(&plan, models.as_ref()),
         repeat: plan.repeat,
+        parent: parent_run(&plan),
     }
     .write(out)?;
     // On a resume, the attempts already recorded (harness errors excepted).
@@ -70,17 +98,26 @@ pub async fn run_suite(
                 set.spawn(async move {
                     let _permit = permits.acquire_owned().await.ok();
                     let done = attempt(&plan, &*models, &task, arm, number).await;
-                    let name = format!("{}.{}.{}.jsonl", task.name, arm, number);
-                    let text: String = done
-                        .transcript
-                        .iter()
-                        .map(|message| {
-                            let mut line = serde_json::to_string(message).unwrap_or_default();
-                            line.push('\n');
-                            line
-                        })
-                        .collect();
-                    let mut error = std::fs::write(out.join("transcripts").join(name), text).err();
+                    let mut error = None;
+                    // A parent arm has no lakeija transcript of its own.
+                    if !arm.has_parent() {
+                        let name = format!("{}.{}.{}.jsonl", task.name, arm, number);
+                        let text: String = done
+                            .transcript
+                            .iter()
+                            .map(|message| {
+                                let mut line = serde_json::to_string(message).unwrap_or_default();
+                                line.push('\n');
+                                line
+                            })
+                            .collect();
+                        error = std::fs::write(out.join("transcripts").join(name), text).err();
+                    }
+                    for (name, text) in &done.files {
+                        if let Err(e) = std::fs::write(out.join("transcripts").join(name), text) {
+                            error = Some(e);
+                        }
+                    }
                     let mut line = serde_json::to_string(&done.record).unwrap_or_default();
                     line.push('\n');
                     {
@@ -128,6 +165,7 @@ pub async fn run_suite(
             vec![HostEntry {
                 source: "this run".into(),
                 tools: Some(host),
+                parent: parent_run(&plan),
             }],
         ),
     )?;
