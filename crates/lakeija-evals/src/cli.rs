@@ -17,7 +17,7 @@ use crate::language;
 use crate::polyglot;
 use crate::sandbox::{self, DEFAULT_TIMEOUT};
 use crate::suite::run_suite;
-use crate::summary::{HostEntry, RunInfo, Summary, read_results, write_summary};
+use crate::summary::{HostEntry, RunInfo, Summary, last_per_attempt, read_results, write_summary};
 use crate::task::{load_tasks, prove_task_with};
 
 /// Run coding tasks against a model and report how it did.
@@ -425,8 +425,10 @@ fn report(args: &ReportArgs, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         });
         let path = dir.join("results.jsonl");
         match read_results(&path) {
-            Ok((mut more, torn)) => {
-                records.append(&mut more);
+            Ok((more, torn)) => {
+                // A resumed run appends a new record for an attempt; only the
+                // last of each counts, within this directory.
+                records.extend(last_per_attempt(&more));
                 skipped += torn;
             }
             Err(error) => {

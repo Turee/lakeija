@@ -314,18 +314,27 @@ async fn a_run_records_what_it_was_made_with() {
 
 #[tokio::test]
 async fn a_torn_last_line_is_skipped_and_said() {
-    let dir = results_dir(
-        &[
-            one("small", Arm::Lakeija, true).await,
-            one("small", Arm::Lakeija, false).await,
-        ],
-        "{\"task\":\"a-task\",\"ar",
-    );
+    let first = one("small", Arm::Lakeija, true).await;
+    let mut second = one("small", Arm::Lakeija, false).await;
+    second.attempt = 2;
+    let dir = results_dir(&[first, second], "{\"task\":\"a-task\",\"ar");
     let (code, stdout, err) = report(&["report", dir.path().to_str().unwrap()]).await;
     assert_eq!(code, 0, "{err}");
     assert!(err.contains("skipped 1 unreadable line"), "{err}");
     assert!(stdout.contains("Skipped 1 unreadable line"), "{stdout}");
     assert!(stdout.contains("50% (1/2)"), "{stdout}");
+}
+
+#[tokio::test]
+async fn report_counts_the_last_record_of_an_attempt() {
+    let mut broken = one("small", Arm::Lakeija, false).await;
+    broken.outcome = "harness_error".into();
+    let again = one("small", Arm::Lakeija, true).await;
+    let dir = results_dir(&[broken, again], "");
+    let (code, stdout, err) = report(&["report", dir.path().to_str().unwrap()]).await;
+    assert_eq!(code, 0, "{err}");
+    assert!(stdout.contains("100% (1/1)"), "{stdout}");
+    assert!(stdout.contains("| 0 |\n"), "{stdout}");
 }
 
 #[tokio::test]
