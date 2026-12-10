@@ -501,12 +501,13 @@ is there to answer four questions with numbers:
    failures.
 
 It runs every task with the same model, loop, budgets and host commands (`finish`,
-`apply-patch`, `git`, your registered commands) in two arms, and reports pass rates, turns,
+`apply-patch`, `git`, your registered commands) in up to four arms, and reports pass rates, turns,
 tokens, wall time, failing commands and patch failures.
 
-### The two arms
+### The arms
 
-Both arms are the default.
+`lakeija` and `baseline` are the default. The parent arms spend your Claude budget, so they run
+only when `--arm` names them.
 
 - **`lakeija`**: the shell `lakeija run` gives the model, the virtual bash over `/work`.
 - **`baseline`**: a real `bash` in a bubblewrap jail. It starts in `/work`, a copy of the
@@ -521,8 +522,55 @@ Both arms are the default.
   attempt. A shell that times out or exits is killed and restarted in `/work`, with its state
   lost.
 
+- **`parent`**: headless Claude Code (the `claude` CLI) leads, and lakeija does the work. This
+  is lakeija as it is meant to be used: a large model delegates to lakeija on a small one.
+- **`parent-alone`**: the same headless Claude Code does the task itself. It needs no lakeija
+  model.
+
 `--arm baseline` needs bubblewrap (`bwrap`) and user namespaces. Without a working jail it
 refuses and exits 2; it never runs unjailed. `--arm lakeija` needs no jail.
+
+#### What the parent may do
+
+The parent runs as `claude -p` in the attempt's copy, with the model from `--parent-model`
+(default `sonnet`), no session persistence, `--restricted` (its file tools stay in the copy),
+`--safe-mode` (none of your `CLAUDE.md`, settings, skills, hooks, plugins or MCP servers), and
+every permission prompt denied. Its environment has no `LAKEIJA_` variable. The tools are
+enforced, not only asked for:
+
+- **`parent`**: `Read`, `Glob`, `Grep`, and `Bash` only for `lakeija run`, `lakeija resume` and
+  `test-python`. It has no edit or write tool, so it cannot write the solution itself. Its
+  instructions say to delegate with `lakeija run --dir . '<brief>'`, check with `test-python`,
+  and send lakeija back with `lakeija resume <session> '<message>'`, within the delegation
+  limit.
+- **`parent-alone`**: `Read`, `Edit`, `Write`, `Glob`, `Grep`, and `Bash` only for
+  `test-python`. There is no `lakeija` on its `PATH`.
+
+`test-python` runs the project's tests in the same jail as the grader, on a copy, so it never
+changes the project. The `lakeija` the parent sees is a shim. It accepts only `run` and
+`resume` in the copy (anything else exits 2), and runs the real lakeija (`--lakeija-bin`,
+default the `lakeija` next to `lakeija-evals`, else the one on the `PATH`). The shim gives lakeija
+your `LAKEIJA_` settings from a file only you can read, outside the copy, so the key never
+reaches Claude. It also gives lakeija the budget overrides and a session directory of the
+attempt's own. After `--max-delegations` calls (default 5, `run` and `resume` counted alike), a
+further call exits 5 with a `budget_exhausted` result and lakeija does not start. Each call is
+logged with its exit code, wall time, lakeija's result and a digest of the copy before and
+after it.
+
+A parent attempt ends with the CLI's final result: `done` on success, `budget_exhausted` at the
+money budget (`--parent-max-budget-usd`) or the time limit (`--parent-timeout-secs`, default
+3600, after which the CLI and everything it started are killed), and `failed` otherwise.
+
+The record keeps both sides. The parent's side is its tokens (summed over its models), its cost,
+turns, permission denials and wall time. In `parent`, lakeija's side is summed over the
+delegations: the calls, refused calls, turns, tokens and wall time. The command numbers and the
+patch calls and failures come from each session's final transcript. Patch recoveries, fuzzy
+hunks and formats are not seen under a parent, and the summary shows them as `-`; the `lakeija`
+arm measures them on the same tasks. The record also says how many delegations ended `done`,
+and whether the copy changed outside every lakeija call, that is, whether the parent got round
+the rules and did the work itself. The summary counts the passed attempts with no successful
+delegation and the attempts where the parent changed the copy. The parent can still put the
+whole solution in a brief: its transcript is kept for a person to judge.
 
 ### Tasks
 
@@ -550,27 +598,57 @@ missing file, an unknown key, `done` without `solution.sh`) stops `run` with exi
 ### Running
 
 ```sh
-lakeija-evals run [--tasks DIR] [--task NAME]... [--arm lakeija|baseline]... \
-    [--repeat N] [--jobs N] [--model NAME] [--out DIR] [--keep]
+lakeija-evals run [--tasks DIR] [--task NAME]... \
+    [--arm lakeija|baseline|parent|parent-alone]... \
+    [--repeat N] [--jobs N] [--model NAME] [--out DIR] [--keep] [--resume] \
+    [--max-turns N] [--max-tokens N] [--max-wall-time-secs S] [--command-timeout-secs S] \
+    [--parent-model NAME] [--max-delegations N] [--parent-timeout-secs S] \
+    [--parent-max-budget-usd X] [--claude-bin PATH] [--lakeija-bin PATH]
 ```
 
 The model comes from `LAKEIJA_BASE_URL`, `LAKEIJA_MODEL` and `LAKEIJA_API_KEY`, or the home
-config, as for `lakeija run`. Run `lakeija-evals run --help` for the full text.
+config, as for `lakeija run`. Only `parent-alone` alone needs no lakeija model. Run
+`lakeija-evals run --help` for the full text.
 
 | Option | Meaning |
 | --- | --- |
 | `--tasks <DIR>` | The tasks directory (default: the crate's `tasks/`) |
 | `--task <NAME>` | Run only this task; repeatable. An unknown name exits 2 |
-| `--arm <ARM>` | `lakeija` or `baseline`; repeatable. Default: both |
+| `--arm <ARM>` | `lakeija`, `baseline`, `parent` or `parent-alone`; repeatable. Default: `lakeija` and `baseline` |
 | `--repeat <N>` | Attempts per task and arm (default 3) |
 | `--jobs <N>` | Attempts at a time (default 1) |
 | `--model <NAME>` | The model's name, over the configured one |
 | `--out <DIR>` | The output directory (default `evals-out/<UTC time>`) |
 | `--keep` | Keep each attempt's copy of the project |
+| `--resume` | Continue the run in `--out` (see below) |
+| `--max-turns <N>`, `--max-tokens <N>`, `--max-wall-time-secs <S>`, `--command-timeout-secs <S>` | lakeija's budgets for every task, over the tasks' and the config's; under `parent`, for every lakeija call |
+| `--parent-model <NAME>` | The parent's model (default `sonnet`) |
+| `--max-delegations <N>` | lakeija calls per `parent` attempt (default 5) |
+| `--parent-timeout-secs <S>` | The parent's time limit (default 3600) |
+| `--parent-max-budget-usd <X>` | The parent's money budget per attempt (default none) |
+| `--claude-bin <PATH>` | The Claude CLI (default `claude` on the `PATH`) |
+| `--lakeija-bin <PATH>` | The lakeija the `parent` arm delegates to |
+
+When a parent arm is selected, `run` first runs `claude --version`, and for `parent` also finds
+lakeija. If either fails, it exits 2 before any task is set up.
 
 One line per finished attempt goes to stderr and the summary to stdout. Exit codes: 0 when every
-attempt ran, passed or not; 1 when an attempt was a harness error (setup, jail, check timeout);
-2 for a usage error, a missing model setting or a malformed task.
+attempt ran, passed or not; 1 when an attempt was a harness error (setup, jail, check timeout,
+a parent CLI that cannot start or prints no result); 2 for a usage error, a missing model
+setting, a missing `claude` or `lakeija`, or a malformed task.
+
+#### Resuming a run
+
+A long run on a slow model can be stopped and continued:
+
+```sh
+lakeija-evals run --out evals-out/polyglot --resume [the same options]
+```
+
+`--resume` needs `--out` with a `results.jsonl`. It skips each attempt (task, arm, attempt
+number) the file already records, and runs again the ones that ended in a harness error. New
+records are appended, and the summary counts only the last record of each attempt. A resume
+with another model exits 2, so one directory never mixes models.
 
 ```sh
 lakeija-evals report [--out DIR] <DIR>...
@@ -580,15 +658,58 @@ lakeija-evals report [--out DIR] <DIR>...
 prints it, so runs of different models compare in one table. With `--out` it also writes
 `summary.json` and `summary.md` there.
 
+### Polyglot tasks
+
+The Python exercises of the [Aider polyglot benchmark](https://github.com/Aider-AI/polyglot-benchmark)
+can be imported as tasks. Nothing from the benchmark is in this repository: the import fetches
+it, at a pinned commit, into your cache.
+
+```sh
+# Fetch the benchmark (once) and write one task per exercise; prints the tasks directory.
+tasks=$(lakeija-evals polyglot import)
+# Or from a checkout you already have, with no network, to a directory of your choice:
+#   lakeija-evals polyglot import --source ~/src/polyglot-benchmark --out ~/polyglot-tasks
+
+# Check that every task proves itself: the stub fails, the reference solution passes.
+lakeija-evals prove --tasks "$tasks"
+
+# Run them in the three arms. Start small: one task, one attempt.
+lakeija-evals run --tasks "$tasks" --task <exercise> --repeat 1 \
+    --arm parent --arm lakeija --arm parent-alone --out evals-out/polyglot
+```
+
+The tasks are written to the cache (`$XDG_CACHE_HOME/lakeija-evals`, else
+`~/.cache/lakeija-evals`) unless `--out` is given. Each task registers `test-python`, which runs
+the exercise's tests with pytest in a bubblewrap jail, with no network, on a copy of the project,
+for at most 180 seconds. Each task names the `lakeija-evals` that imported it, so a moved program
+needs a new import. The grade rebuilds the exercise from its own files and only the attempt's
+solution files, so edited tests or a stray `conftest.py` change nothing.
+
+A `--command-timeout-secs` below 180 cuts the tests short: lakeija stops `test-python` before its
+own limit.
+
+These numbers are not comparable with Aider's leaderboard. Aider gives the model two tries and
+feeds the test output back after the first. Here the model runs the tests itself, as often as its
+budgets allow, under lakeija's loop or Claude Code's.
+
 ### The output directory
 
 - `results.jsonl`: one JSON object per attempt, appended as it ends: task, arm, attempt, model,
   outcome, reason, pass, the check's output, turns, tokens, wall time, command and failure
   counts, and patch calls, failures and recoveries.
-- `transcripts/<task>.<arm>.<n>.jsonl`: each attempt's transcript, in lakeija's message format.
+- `transcripts/<task>.<arm>.<n>.jsonl`: each attempt's transcript, in lakeija's message format
+  (`lakeija` and `baseline`).
+- `transcripts/<task>.<arm>.<n>.parent.jsonl`: the parent's `assistant`, `user` and `result`
+  events (the parent arms). Other events, which carry host details, are dropped.
+- `transcripts/<task>.parent.<n>.lakeija.<k>.jsonl`: the final transcript of each lakeija
+  session a `parent` attempt made, in the order they were made.
 - `summary.json` and `summary.md`: pass rates per task, model and arm, mean turns, tokens and
   wall time, patch failure and recovery rates, not-found commands per attempt, the ten most
-  frequent failures, and the arms, models, repeats and host tools the run was made with.
+  frequent failures, and the arms, models, repeats and host tools the run was made with. With a
+  parent arm, also the parent model, `claude --version`, the delegation limit and the budget
+  overrides, a "Parent" table and a "Tokens" table with each side's tokens in total, per attempt
+  and per passed attempt.
+- `run.json`: what the run was made with, for `report` and `--resume`.
 
 No endpoint, API key or header is written to any of these files.
 
@@ -601,7 +722,9 @@ time, so start with `--task` and `--repeat 1`. Real-model runs never happen in C
 ### What the host needs
 
 `bash` and `git` for `setup.sh` and `check.sh`, and whatever a task's scripts call. For the
-baseline arm, also `bwrap` with user namespaces enabled. The summary records the host's
+baseline arm, also `bwrap` with user namespaces enabled. For polyglot tasks, `python3` with
+pytest and `bwrap` (Linux only; `nix develop` has them). For the parent arms, the `claude` CLI,
+logged in; for `parent`, also the `lakeija` binary. The summary records the host's
 `bash --version`, whether `python3` and `perl` are on the jail's `PATH`, and `bwrap --version`.
 
 ## Layout

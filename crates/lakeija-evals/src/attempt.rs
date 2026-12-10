@@ -14,8 +14,10 @@ use lakeija_config::Dirs;
 use serde::{Deserialize, Serialize};
 
 use crate::baseline::BaselineFactory;
+use crate::delegate;
 use crate::measure::{
-    CommandFailure, FormatStats, PatchLog, PatchRecord, RecordingGit, RecordingPatch, command_stats,
+    CommandFailure, FormatStats, PatchLog, PatchRecord, RecordingGit, RecordingPatch,
+    command_stats, patch_call_stats,
 };
 use crate::parent::{self, ParentOptions};
 use crate::task::{Expect, Task};
@@ -29,6 +31,10 @@ pub enum Arm {
     /// A real bash in a bubblewrap jail, with lakeija's own commands
     /// bridged in.
     Baseline,
+    /// Headless Claude Code leads and lakeija does the work: the parent may
+    /// only read, run `test-python`, and delegate with `lakeija run` and
+    /// `lakeija resume`.
+    Parent,
     /// Headless Claude Code does the work alone, with file tools and
     /// `test-python`, and no lakeija.
     #[serde(rename = "parent-alone")]
@@ -40,13 +46,14 @@ impl Arm {
         match self {
             Self::Lakeija => "lakeija",
             Self::Baseline => "baseline",
+            Self::Parent => "parent",
             Self::ParentAlone => "parent-alone",
         }
     }
 
     /// The arm's agent is headless Claude Code.
     pub fn has_parent(self) -> bool {
-        matches!(self, Self::ParentAlone)
+        matches!(self, Self::Parent | Self::ParentAlone)
     }
 
     /// The arm runs lakeija, so it needs a lakeija model.
@@ -238,6 +245,20 @@ pub struct Record {
     pub parent_wall_time_secs: f64,
     #[serde(default)]
     pub parent_permission_denials: u32,
+    /// In the `parent` arm, from the delegation log: the calls that ran
+    /// lakeija, the calls the shim refused, the calls whose lakeija outcome
+    /// was `done`, and the outcome of the last call that ran.
+    #[serde(default)]
+    pub lakeija_invocations: u32,
+    #[serde(default)]
+    pub lakeija_refused: u32,
+    #[serde(default)]
+    pub lakeija_successful: u32,
+    #[serde(default)]
+    pub lakeija_last_outcome: String,
+    /// In the `parent` arm: the copy changed outside every lakeija call.
+    #[serde(default)]
+    pub parent_changed_files: bool,
     /// The attempt's copy, when it was kept. Not part of the JSON.
     #[serde(skip)]
     pub kept: Option<PathBuf>,
@@ -423,6 +444,11 @@ pub(crate) async fn attempt(
         parent_turns: 0,
         parent_wall_time_secs: 0.0,
         parent_permission_denials: 0,
+        lakeija_invocations: 0,
+        lakeija_refused: 0,
+        lakeija_successful: 0,
+        lakeija_last_outcome: String::new(),
+        parent_changed_files: false,
         kept: None,
     };
     let mut transcript = Vec::new();
@@ -522,7 +548,17 @@ async fn work_in(
     let brief = std::fs::read_to_string(task.brief())
         .map_err(|error| format!("cannot read brief.md: {error}"))?;
     if arm.has_parent() {
-        return parent_work(plan, task, arm, number, root, work, &brief, record, files).await;
+        let lakeija_model = models.model_name();
+        let attempt = ParentAttempt {
+            plan,
+            task,
+            arm,
+            number,
+            root,
+            work,
+            lakeija_model: &lakeija_model,
+        };
+        return parent_work(&attempt, &brief, record, files).await;
     }
     let config = lakeija_config::load(&plan.env, &plan.dirs, work, &shadowed)
         .map_err(|error| format!("config: {error}"))?;
@@ -626,30 +662,62 @@ async fn work_in(
     Ok(())
 }
 
-/// The rest of an attempt of a parent arm, after the copy and the setup:
-/// the Claude CLI in the copy, then the check.
-#[allow(clippy::too_many_arguments)]
-async fn parent_work(
-    plan: &Plan,
-    task: &Task,
+/// Where an attempt of a parent arm runs.
+struct ParentAttempt<'a> {
+    plan: &'a Plan,
+    task: &'a Task,
     arm: Arm,
     number: u32,
-    root: &Path,
-    work: &Path,
+    /// The attempt's root: `work/`, `bin/` and, in the `parent` arm, `state/`.
+    root: &'a Path,
+    work: &'a Path,
+    /// lakeija's model name, for the `parent` arm's delegations.
+    lakeija_model: &'a str,
+}
+
+/// The rest of an attempt of a parent arm, after the copy and the setup:
+/// the Claude CLI in the copy, then the check.
+async fn parent_work(
+    at: &ParentAttempt<'_>,
     brief: &str,
     record: &mut Record,
     files: &mut Vec<(String, String)>,
 ) -> Result<(), String> {
-    let bin = root.join("bin");
-    parent::write_commands(&bin, &plan.evals_bin)
+    let (plan, task, arm, number) = (at.plan, at.task, at.arm, at.number);
+    let bin = at.root.join("bin");
+    let shim = if arm == Arm::Parent {
+        Some(prepare_shim(at)?)
+    } else {
+        None
+    };
+    parent::write_commands(&bin, &plan.evals_bin, shim.as_ref())
         .map_err(|error| format!("cannot write the parent's commands: {error}"))?;
-    let env = parent::cli_env(&plan.env, &bin);
-    let run = parent::run_cli(&plan.parent, work, &env, &parent::prompt(brief)).await?;
+    let env = parent::cli_env(&plan.env, &bin, plan.parent.timeout);
+    let start = delegate::digest(at.work);
+    let run = parent::run_cli(
+        &plan.parent,
+        arm,
+        at.work,
+        &env,
+        &parent::prompt(arm, plan.parent.max_delegations, brief),
+    )
+    .await?;
+    let end = delegate::digest(at.work);
     record.parent_wall_time_secs = run.wall.as_secs_f64();
     if !run.kept.is_empty() {
         let mut text = run.kept.join("\n");
         text.push('\n');
         files.push((format!("{}.{arm}.{number}.parent.jsonl", task.name), text));
+    }
+    if let Some(shim) = &shim {
+        lakeija_side(
+            shim,
+            &start,
+            &end,
+            record,
+            files,
+            &format!("{}.{arm}.{number}", task.name),
+        )?;
     }
     if let Some(event) = &run.result {
         let parsed = parent::interpret(event);
@@ -682,8 +750,8 @@ async fn parent_work(
 
     let out = run_script(
         &task.check(),
-        work,
-        root,
+        at.work,
+        at.root,
         &script_env(task, &record.outcome, &record.reason, &plan.evals_bin),
         task.check_timeout,
     )
@@ -695,6 +763,114 @@ async fn parent_work(
         Expect::Ask => "ask",
     };
     record.pass = record.outcome == wanted && out.code == Some(0);
+    Ok(())
+}
+
+/// The `parent` arm's `state/`, mode 0700, with `delegate.env` (mode 0600):
+/// the harness's `LAKEIJA_` variables, lakeija's model name, and the budget
+/// overrides as lakeija's budget variables.
+fn prepare_shim(at: &ParentAttempt<'_>) -> Result<delegate::Shim, String> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let plan = at.plan;
+    let lakeija_bin = match &plan.parent.lakeija_bin {
+        Some(bin) => bin.clone(),
+        None => parent::find_lakeija(None, plan.env.get("PATH").map(std::ffi::OsStr::new))?,
+    };
+    let state = at.root.join("state");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&state)
+        .map_err(|error| format!("cannot make the delegation state: {error}"))?;
+    let mut vars: BTreeMap<String, String> = plan
+        .env
+        .iter()
+        .filter(|(name, _)| name.starts_with("LAKEIJA_"))
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    vars.insert(
+        lakeija_config::MODEL_VAR.into(),
+        at.lakeija_model.to_owned(),
+    );
+    let over = plan.overrides;
+    let budgets = [
+        (lakeija_config::MAX_TURNS_VAR, over.max_turns.map(u64::from)),
+        (lakeija_config::MAX_TOKENS_VAR, over.max_tokens),
+        (lakeija_config::MAX_WALL_TIME_VAR, over.max_wall_time_secs),
+        (
+            lakeija_config::COMMAND_TIMEOUT_VAR,
+            over.command_timeout_secs,
+        ),
+    ];
+    for (name, value) in budgets {
+        if let Some(value) = value {
+            vars.insert(name.into(), value.to_string());
+        }
+    }
+    let mut text = String::new();
+    for (name, value) in &vars {
+        // A value on several lines is no setting of lakeija's.
+        if !value.contains(['\n', '\r']) {
+            text.push_str(&format!("{name}={value}\n"));
+        }
+    }
+    let shim = delegate::Shim {
+        state,
+        work: at.work.to_owned(),
+        lakeija_bin,
+        max_delegations: plan.parent.max_delegations,
+    };
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(shim.env_file())
+        .map_err(|error| format!("cannot write the delegation settings: {error}"))?;
+    std::io::Write::write_all(&mut file, text.as_bytes())
+        .map_err(|error| format!("cannot write the delegation settings: {error}"))?;
+    Ok(shim)
+}
+
+/// lakeija's side of a `parent` attempt, from the delegation log and the
+/// final transcript of each session; the transcripts go to `files` as
+/// `<stem>.lakeija.<k>.jsonl`.
+fn lakeija_side(
+    shim: &delegate::Shim,
+    start: &str,
+    end: &str,
+    record: &mut Record,
+    files: &mut Vec<(String, String)>,
+    stem: &str,
+) -> Result<(), String> {
+    let log = delegate::read_log(&shim.log_file())
+        .map_err(|error| format!("cannot read the delegation log: {error}"))?;
+    let side = delegate::sum(&log, start, end);
+    record.lakeija_invocations = side.invocations;
+    record.lakeija_refused = side.refused;
+    record.lakeija_successful = side.successful;
+    record.lakeija_last_outcome = side.last_outcome;
+    record.parent_changed_files = side.changed_outside;
+    record.turns = side.turns;
+    record.input_tokens = side.input_tokens;
+    record.output_tokens = side.output_tokens;
+    record.wall_time_secs = side.wall_secs;
+    for (k, id) in side.sessions.iter().enumerate() {
+        let Some(text) = shim.session_transcript(id) else {
+            continue;
+        };
+        let transcript: Vec<lakeija_agent::model::Message> = text
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let commands = command_stats(&transcript);
+        record.commands += commands.commands;
+        record.failed_commands += commands.failed;
+        record.not_found += commands.not_found;
+        record.failures.extend(commands.failures);
+        let (calls, failed) = patch_call_stats(&transcript);
+        record.patch_calls += calls;
+        record.patch_failures += failed;
+        files.push((format!("{stem}.lakeija.{}.jsonl", k + 1), text));
+    }
     Ok(())
 }
 

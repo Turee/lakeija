@@ -13,6 +13,7 @@ use lakeija_config::{Dirs, ModelSettings};
 
 use crate::attempt::{Arm, BudgetOverrides, ModelSource, Plan};
 use crate::baseline::BaselineFactory;
+use crate::delegate;
 use crate::language;
 use crate::parent::{self, ParentOptions};
 use crate::polyglot;
@@ -70,6 +71,27 @@ enum Command {
     Prove(ProveArgs),
     /// The Aider polyglot benchmark as tasks.
     Polyglot(PolyglotArgs),
+    /// The `parent` arm's delegation shim, which its `bin/lakeija` runs.
+    #[command(hide = true)]
+    Delegate(DelegateArgs),
+}
+
+#[derive(Args)]
+struct DelegateArgs {
+    /// The attempt's state directory.
+    #[arg(long, value_name = "DIR")]
+    state: PathBuf,
+    /// The attempt's copy.
+    #[arg(long, value_name = "DIR")]
+    work: PathBuf,
+    /// The real lakeija.
+    #[arg(long, value_name = "PATH")]
+    lakeija_bin: PathBuf,
+    #[arg(long, value_name = "N")]
+    max_delegations: u32,
+    /// What the parent gave `lakeija`.
+    #[arg(last = true, allow_hyphen_values = true)]
+    args: Vec<String>,
 }
 
 #[derive(Args)]
@@ -182,9 +204,10 @@ struct RunArgs {
     task: Vec<String>,
     /// Run only this arm; repeatable. Default: lakeija and baseline. The
     /// baseline needs bubblewrap (bwrap) and user namespaces, and never runs
-    /// without them. `parent-alone` runs headless Claude Code on its own (the
-    /// `claude` CLI, logged in) and needs no lakeija model; the parent arms
-    /// run only when named.
+    /// without them. `parent` runs headless Claude Code (the `claude` CLI,
+    /// logged in), which may only delegate to lakeija; `parent-alone` runs it
+    /// on its own, and needs no lakeija model. The parent arms run only when
+    /// named.
     #[arg(long, value_enum)]
     arm: Vec<Arm>,
     /// Attempts per task and arm.
@@ -232,6 +255,14 @@ struct RunArgs {
     /// The Claude CLI to run. Default: `claude` on the PATH.
     #[arg(long, value_name = "PATH", default_value = "claude")]
     claude_bin: PathBuf,
+    /// lakeija calls per `parent` attempt, `run` and `resume` alike.
+    #[arg(long, value_name = "N", default_value_t = delegate::DEFAULT_MAX_DELEGATIONS,
+          value_parser = clap::value_parser!(u32).range(1..))]
+    max_delegations: u32,
+    /// The lakeija the `parent` arm delegates to. Default: the `lakeija`
+    /// next to this program, else the one on the PATH.
+    #[arg(long, value_name = "PATH")]
+    lakeija_bin: Option<PathBuf>,
 }
 
 fn positive_usd(text: &str) -> Result<f64, String> {
@@ -296,6 +327,15 @@ pub async fn run_cli(
         Command::SandboxTest(args) => return sandbox_test(&args, env, out, err).await,
         Command::Prove(args) => return prove(&args, out, err).await,
         Command::Polyglot(args) => return polyglot_command(&args, env, out, err).await,
+        Command::Delegate(args) => {
+            let shim = delegate::Shim {
+                state: args.state,
+                work: args.work,
+                lakeija_bin: args.lakeija_bin,
+                max_delegations: args.max_delegations,
+            };
+            return delegate::delegate(&shim, &args.args, out, err);
+        }
     };
     let mut fail = |message: String| {
         let _ = writeln!(err, "lakeija-evals: {message}");
@@ -320,10 +360,22 @@ pub async fn run_cli(
         max_budget_usd: args.parent_max_budget_usd,
         claude_bin: args.claude_bin.clone(),
         claude_version: None,
+        max_delegations: args.max_delegations,
+        lakeija_bin: None,
     };
     if arms.iter().any(|arm| arm.has_parent()) {
         match parent::probe(&parent_options, env.get("PATH").map(std::ffi::OsStr::new)).await {
             Ok(version) => parent_options.claude_version = Some(version),
+            Err(message) => return fail(message),
+        }
+    }
+    // The `parent` arm delegates to the real lakeija: find it first too.
+    if arms.contains(&Arm::Parent) {
+        match parent::find_lakeija(
+            args.lakeija_bin.as_deref(),
+            env.get("PATH").map(std::ffi::OsStr::new),
+        ) {
+            Ok(found) => parent_options.lakeija_bin = Some(found),
             Err(message) => return fail(message),
         }
     }

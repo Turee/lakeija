@@ -101,6 +101,59 @@ pub fn command_stats(transcript: &[Message]) -> CommandStats {
     stats
 }
 
+/// The patch calls of a transcript and the ones that failed, from the
+/// commands alone: a `bash` call whose command starts with `apply-patch`,
+/// `apply_patch` or `git apply`, failed when its exit code is not 0. This is
+/// all the `parent` arm can see of lakeija's patches.
+pub fn patch_call_stats(transcript: &[Message]) -> (u32, u32) {
+    // `word` and then the end, a space or an operator: `apply-patch<<EOF`
+    // is a call, `apply-patches` is not.
+    fn word<'a>(text: &'a str, word: &str) -> Option<&'a str> {
+        text.strip_prefix(word)
+            .filter(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '-' || c == '_'))
+    }
+    let is_patch = |command: &str| {
+        let command = command.trim_start();
+        word(command, "apply-patch").is_some()
+            || word(command, "apply_patch").is_some()
+            || word(command, "git")
+                .filter(|rest| rest.starts_with(char::is_whitespace))
+                .and_then(|rest| word(rest.trim_start(), "apply"))
+                .is_some()
+    };
+    let (mut calls, mut failed) = (0, 0);
+    let mut pending: Vec<String> = Vec::new();
+    for message in transcript {
+        match message {
+            Message::Assistant { tool_calls, .. } => {
+                for call in tool_calls.iter().filter(|call| call.name == "bash") {
+                    let command = match &call.arguments {
+                        ToolArguments::Json(json) => json["command"].as_str().unwrap_or_default(),
+                        ToolArguments::Invalid(_) => "",
+                    };
+                    if is_patch(command) {
+                        pending.push(call.id.clone());
+                    }
+                }
+            }
+            Message::Tool { call_id, content } => {
+                let Some(at) = pending.iter().position(|id| id == call_id) else {
+                    continue;
+                };
+                pending.remove(at);
+                calls += 1;
+                // A refused call has no exit code: it did not run, and did
+                // not fail as a patch.
+                if parse_result(content).is_some_and(|(code, _)| code != 0) {
+                    failed += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    (calls, failed)
+}
+
 /// One call of `apply-patch`, `apply_patch` or `git apply`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatchCall {

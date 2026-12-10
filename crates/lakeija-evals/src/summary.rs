@@ -98,6 +98,9 @@ pub struct ParentRun {
     pub claude_version: String,
     /// The budget overrides, as `name value`; empty when none was given.
     pub budgets: Vec<String>,
+    /// The delegation limit, when the `parent` arm ran.
+    #[serde(default)]
+    pub max_delegations: Option<u32>,
 }
 
 /// What a run was made with, written to `run.json` when it starts. Never a
@@ -188,6 +191,15 @@ pub struct ParentTotal {
     pub mean_wall_time_secs: f64,
     /// The permission denials over all attempts.
     pub permission_denials: u32,
+    /// lakeija calls per attempt.
+    #[serde(default)]
+    pub mean_lakeija_invocations: f64,
+    /// In the `parent` arm: the passed attempts with no successful
+    /// delegation, and the attempts where the parent changed the copy itself.
+    #[serde(default)]
+    pub passed_without_delegation: Option<u32>,
+    #[serde(default)]
+    pub parent_changed: Option<u32>,
     /// The tokens of each side.
     pub parent_tokens: SideTokens,
     pub lakeija_tokens: SideTokens,
@@ -261,7 +273,8 @@ fn arm_rank(arm: Arm) -> u8 {
     match arm {
         Arm::Lakeija => 0,
         Arm::Baseline => 1,
-        Arm::ParentAlone => 2,
+        Arm::Parent => 2,
+        Arm::ParentAlone => 3,
     }
 }
 
@@ -414,6 +427,17 @@ impl Summary {
                         mean_turns: mean(sum(&|r| f64::from(r.parent_turns)), attempts),
                         mean_wall_time_secs: mean(sum(&|r| r.parent_wall_time_secs), attempts),
                         permission_denials: ran.iter().map(|r| r.parent_permission_denials).sum(),
+                        mean_lakeija_invocations: mean(
+                            sum(&|r| f64::from(r.lakeija_invocations)),
+                            attempts,
+                        ),
+                        passed_without_delegation: (column.arm == Arm::Parent).then(|| {
+                            ran.iter()
+                                .filter(|r| r.pass && r.lakeija_successful == 0)
+                                .count() as u32
+                        }),
+                        parent_changed: (column.arm == Arm::Parent)
+                            .then(|| ran.iter().filter(|r| r.parent_changed_files).count() as u32),
                         parent_tokens: SideTokens::of(input, output, attempts, passed),
                         lakeija_tokens: SideTokens::of(
                             total(&|r| r.input_tokens),
@@ -507,9 +531,12 @@ impl Summary {
                 } else {
                     parent.budgets.join(", ")
                 };
+                let limit = parent
+                    .max_delegations
+                    .map_or(String::new(), |n| format!("; delegation limit: {n}"));
                 let _ = writeln!(
                     md,
-                    "- Parent model: {} ({}); Claude CLI: {}; budget overrides: {}",
+                    "- Parent model: {} ({}); Claude CLI: {}; budget overrides: {}{limit}",
                     parent.model, entry.source, parent.claude_version, budgets
                 );
             }
@@ -550,6 +577,15 @@ impl Summary {
              harness errors |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n",
         );
         for t in &self.totals {
+            // Under a parent only the calls and their failures are seen.
+            let (recoveries, fuzzy) = if t.arm == Arm::Parent {
+                ("-".to_owned(), "-".to_owned())
+            } else {
+                (
+                    rate_of(t.patch_recoveries, t.patch_recovery_rate),
+                    t.patch_fuzzy.to_string(),
+                )
+            };
             let _ = writeln!(
                 md,
                 "| {} | {} | {} ({}/{}) | {:.1} | {:.0} | {:.1}s | {} | {} | {} | {} | {:.2} | {} |",
@@ -563,8 +599,8 @@ impl Summary {
                 t.mean_wall_time_secs,
                 t.patch_calls,
                 rate_of(t.patch_failures, t.patch_failure_rate),
-                rate_of(t.patch_recoveries, t.patch_recovery_rate),
-                t.patch_fuzzy,
+                recoveries,
+                fuzzy,
                 t.not_found_per_attempt,
                 t.harness_errors,
             );
@@ -630,15 +666,19 @@ impl Summary {
         }
         md.push_str(
             "\n## Parent\n\n\
-             Tokens as `total (mean per attempt)`, cost in USD, over the attempts that ran.\n\n\
+             Tokens as `total (mean per attempt)`, cost in USD, over the attempts that ran. \
+             \"Passed without lakeija\" counts the passed attempts with no lakeija call that \
+             ended `done`; \"parent changed files\" the attempts where the copy changed outside \
+             every lakeija call. Both are `-` without delegation.\n\n\
              | model | arm | input tokens | output tokens | cache-read tokens | \
-             cache-creation tokens | cost | mean turns | mean wall time | permission denials |\n\
-             |---|---|---|---|---|---|---|---|---|---|\n",
+             cache-creation tokens | cost | mean turns | mean wall time | permission denials | \
+             mean lakeija calls | passed without lakeija | parent changed files |\n\
+             |---|---|---|---|---|---|---|---|---|---|---|---|---|\n",
         );
         for (t, p) in &with_parent {
             let _ = writeln!(
                 md,
-                "| {} | {} | {} | {} | {} | {} | {:.4} ({:.4}) | {:.1} | {:.1}s | {} |",
+                "| {} | {} | {} | {} | {} | {} | {:.4} ({:.4}) | {:.1} | {:.1}s | {} | {:.1} | {} | {} |",
                 cell(&t.model),
                 t.arm,
                 total_and_mean(p.input_tokens, p.mean_input_tokens),
@@ -650,6 +690,10 @@ impl Summary {
                 p.mean_turns,
                 p.mean_wall_time_secs,
                 p.permission_denials,
+                p.mean_lakeija_invocations,
+                p.passed_without_delegation
+                    .map_or("-".into(), |n| n.to_string()),
+                p.parent_changed.map_or("-".into(), |n| n.to_string()),
             );
         }
         md.push_str(
@@ -801,6 +845,11 @@ mod tests {
             parent_turns: 0,
             parent_wall_time_secs: 0.0,
             parent_permission_denials: 0,
+            lakeija_invocations: 0,
+            lakeija_refused: 0,
+            lakeija_successful: 0,
+            lakeija_last_outcome: String::new(),
+            parent_changed_files: false,
             kept: None,
         }
     }
@@ -996,6 +1045,7 @@ mod tests {
                 model: "sonnet".into(),
                 claude_version: "9.9.9 (Claude Code)".into(),
                 budgets: vec!["max-turns 2".into()],
+                max_delegations: None,
             }),
         }];
         let summary = Summary::build(&[parent_record(1, true, 10, 0, 0.1)], hosts);
@@ -1004,6 +1054,73 @@ mod tests {
             md.contains("Parent model: sonnet (this run); Claude CLI: 9.9.9 (Claude Code); budget overrides: max-turns 2"),
             "{md}"
         );
+    }
+
+    fn delegating(n: u32, pass: bool, calls: u32, successful: u32, changed: bool) -> Record {
+        let mut r = record("t", "small", Arm::Parent, n, pass);
+        r.lakeija_invocations = calls;
+        r.lakeija_successful = successful;
+        r.parent_changed_files = changed;
+        r
+    }
+
+    #[test]
+    fn the_parent_arm_counts_delegations_and_the_parents_own_changes() {
+        let records = vec![
+            delegating(1, true, 2, 1, false),
+            delegating(2, true, 1, 0, true),
+            delegating(3, false, 3, 0, false),
+            delegating(4, true, 0, 0, true),
+        ];
+        let summary = Summary::build(&records, host());
+        let p = summary.totals[0].parent.as_ref().unwrap();
+        assert_eq!(p.mean_lakeija_invocations, 1.5);
+        assert_eq!(p.passed_without_delegation, Some(2));
+        assert_eq!(p.parent_changed, Some(2));
+        let md = summary.to_markdown();
+        assert!(md.contains("| 1.5 | 2 | 2 |"), "{md}");
+    }
+
+    #[test]
+    fn parent_alone_has_no_delegation_counts() {
+        let summary = Summary::build(&[parent_record(1, true, 10, 0, 0.1)], host());
+        let p = summary.totals[0].parent.as_ref().unwrap();
+        assert_eq!(
+            (p.passed_without_delegation, p.parent_changed),
+            (None, None)
+        );
+        assert!(summary.to_markdown().contains("| 0.0 | - | - |"));
+    }
+
+    #[test]
+    fn the_parent_arm_shows_no_recoveries_or_fuzzy_hunks() {
+        let mut r = delegating(1, true, 1, 1, false);
+        r.patch_calls = 2;
+        r.patch_failures = 1;
+        let md = Summary::build(&[r], host()).to_markdown();
+        assert!(md.contains("| 2 | 1 (50%) | - | - |"), "{md}");
+    }
+
+    #[test]
+    fn the_parent_arm_sorts_before_parent_alone_and_names_the_limit() {
+        let hosts = vec![HostEntry {
+            source: "this run".into(),
+            tools: None,
+            parent: Some(ParentRun {
+                model: "sonnet".into(),
+                claude_version: "9.9.9 (Claude Code)".into(),
+                budgets: Vec::new(),
+                max_delegations: Some(3),
+            }),
+        }];
+        let mut alone = parent_record(1, true, 10, 0, 0.1);
+        alone.model = "small".into();
+        let summary = Summary::build(&[alone, delegating(1, true, 1, 1, false)], hosts);
+        assert_eq!(
+            summary.columns.iter().map(|c| c.arm).collect::<Vec<_>>(),
+            [Arm::Parent, Arm::ParentAlone]
+        );
+        assert!(summary.to_markdown().contains("delegation limit: 3"));
     }
 
     #[test]

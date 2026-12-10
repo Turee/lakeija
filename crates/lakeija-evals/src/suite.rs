@@ -37,6 +37,10 @@ fn parent_run(plan: &Plan) -> Option<ParentRun> {
                 .clone()
                 .unwrap_or_else(|| "unknown".into()),
             budgets: plan.overrides.describe(),
+            max_delegations: plan
+                .arms
+                .contains(&Arm::Parent)
+                .then_some(plan.parent.max_delegations),
         })
 }
 
