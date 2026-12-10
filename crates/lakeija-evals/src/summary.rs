@@ -532,6 +532,23 @@ pub fn read_results(path: &Path) -> std::io::Result<(Vec<Record>, usize)> {
     Ok((records, skipped))
 }
 
+/// The last record of each attempt (model, task, arm, attempt number), in the
+/// order of those last records: a resumed run appends a new record for an
+/// attempt that ended in a harness error, and only the new one counts.
+pub fn last_per_attempt(records: &[Record]) -> Vec<Record> {
+    let mut last: Vec<Record> = Vec::new();
+    for record in records {
+        last.retain(|r| {
+            !(r.task == record.task
+                && r.arm == record.arm
+                && r.attempt == record.attempt
+                && r.model == record.model)
+        });
+        last.push(record.clone());
+    }
+    last
+}
+
 /// Write `summary.json` and `summary.md` into `dir`.
 pub fn write_summary(dir: &Path, summary: &Summary) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
@@ -545,6 +562,18 @@ mod tests {
     use crate::attempt::Record;
     use crate::measure::CommandFailure;
     use crate::task::Expect;
+
+    #[test]
+    fn the_last_record_of_an_attempt_counts() {
+        let mut first = record("t", "m", Arm::Lakeija, 1, false);
+        first.outcome = "harness_error".into();
+        let again = record("t", "m", Arm::Lakeija, 1, true);
+        let other = record("t", "m", Arm::Lakeija, 2, true);
+        let summary = Summary::build(&last_per_attempt(&[first, other, again]), Vec::new());
+        assert_eq!(summary.totals[0].attempts, 2);
+        assert_eq!(summary.totals[0].passes, 2);
+        assert_eq!(summary.totals[0].harness_errors, 0);
+    }
 
     fn record(task: &str, model: &str, arm: Arm, n: u32, pass: bool) -> Record {
         Record {

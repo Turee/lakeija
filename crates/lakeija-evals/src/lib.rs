@@ -19,7 +19,7 @@ pub mod suite;
 pub mod summary;
 pub mod task;
 
-pub use attempt::{Arm, FixedModel, ModelSource, Plan, Record};
+pub use attempt::{Arm, BudgetOverrides, FixedModel, ModelSource, Plan, Record};
 pub use baseline::{BaselineFactory, BaselineShell};
 pub use suite::run_suite;
 pub use task::{Expect, Task, TaskBudgets, load_task, load_tasks, prove_task, prove_task_with};

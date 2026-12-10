@@ -420,3 +420,196 @@ fn a_bad_option_exits_2() {
     let output = binary(&["run", "--repeat", "0"], &FAKE_MODEL);
     assert_eq!(output.status.code(), Some(2));
 }
+
+// --- budget overrides and resumable runs ---
+
+/// A tasks directory with one task that checks nothing and has `task_json`.
+fn one_task(task_json: &str) -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    common::write_task(
+        root.path(),
+        "t",
+        &[
+            ("task.json", task_json),
+            ("brief.md", "Do it."),
+            ("check.sh", "true"),
+            ("solution.sh", "true"),
+        ],
+    );
+    root
+}
+
+async fn overridden(task_json: &str, option: &[&str], script: Vec<&'static str>) -> Value {
+    let tasks = one_task(task_json);
+    let out = tempfile::tempdir().unwrap();
+    let scripts = Scripts::new("small", move |_, _, _| {
+        script.iter().map(|c| bash(c)).collect()
+    });
+    let mut args = vec![
+        "run",
+        "--tasks",
+        tasks.path().to_str().unwrap(),
+        "--arm",
+        "lakeija",
+        "--repeat",
+        "1",
+        "--out",
+        out.path().to_str().unwrap(),
+    ];
+    args.extend_from_slice(option);
+    let ran = cli(&args, &scripts).await;
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    lines(out.path()).remove(0)
+}
+
+#[tokio::test]
+async fn max_turns_replaces_the_tasks_budget() {
+    let record = overridden(
+        r#"{"budgets":{"max_turns":50}}"#,
+        &["--max-turns", "2"],
+        vec!["true"; 6],
+    )
+    .await;
+    assert_eq!(record["outcome"], "budget_exhausted");
+    assert_eq!(record["turns"], 2);
+}
+
+#[tokio::test]
+async fn max_tokens_replaces_the_tasks_budget() {
+    let record = overridden(
+        r#"{"budgets":{"max_tokens":100000}}"#,
+        &["--max-tokens", "1"],
+        vec!["true"; 6],
+    )
+    .await;
+    assert_eq!(record["outcome"], "budget_exhausted");
+    assert_eq!(record["turns"], 1);
+}
+
+#[tokio::test]
+async fn max_wall_time_replaces_the_tasks_budget() {
+    let record = overridden(
+        r#"{"budgets":{"max_wall_time_secs":3600}}"#,
+        &["--max-wall-time-secs", "1"],
+        vec!["sleep 2", "true", "true"],
+    )
+    .await;
+    assert_eq!(record["outcome"], "budget_exhausted");
+}
+
+#[tokio::test]
+async fn command_timeout_replaces_the_tasks_budget() {
+    let record = overridden(
+        r#"{"budgets":{"command_timeout_secs":3600}}"#,
+        &["--command-timeout-secs", "1"],
+        vec!["sleep 20", "finish done ok"],
+    )
+    .await;
+    assert!(
+        record["wall_time_secs"].as_f64().unwrap() < 15.0,
+        "{record}"
+    );
+}
+
+fn run_args<'a>(tasks: &'a str, out: &'a str, extra: &[&'a str]) -> Vec<&'a str> {
+    let mut args = vec![
+        "run", "--tasks", tasks, "--arm", "lakeija", "--repeat", "2", "--out", out,
+    ];
+    args.extend_from_slice(extra);
+    args
+}
+
+fn two_tasks() -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    for name in ["x", "y"] {
+        common::write_task(root.path(), name, &common::minimal());
+    }
+    root
+}
+
+fn summary_attempts(out: &std::path::Path) -> u64 {
+    let json: Value =
+        serde_json::from_str(&std::fs::read_to_string(out.join("summary.json")).unwrap()).unwrap();
+    json["totals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["attempts"].as_u64().unwrap())
+        .sum()
+}
+
+#[tokio::test]
+async fn an_interrupted_run_continues() {
+    let tasks = two_tasks();
+    let out = tempfile::tempdir().unwrap();
+    let (t, o) = (tasks.path().to_str().unwrap(), out.path().to_str().unwrap());
+    let scripts = Scripts::new("small", |_, _, _| vec![bash("finish done ok")]);
+    let ran = cli(&run_args(t, o, &[]), &scripts).await;
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    // Cut the file back to the first three attempts.
+    let path = out.path().join("results.jsonl");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let kept: Vec<&str> = text.lines().take(3).collect();
+    std::fs::write(&path, kept.join("\n") + "\n").unwrap();
+
+    let again = Scripts::new("small", |_, _, _| vec![bash("finish done ok")]);
+    let ran = cli(&run_args(t, o, &["--resume"]), &again).await;
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert_eq!(again.made.lock().unwrap().len(), 1);
+    assert_eq!(lines(out.path()).len(), 4);
+    assert_eq!(summary_attempts(out.path()), 4);
+}
+
+#[tokio::test]
+async fn a_recorded_harness_error_runs_again() {
+    let tasks = two_tasks();
+    let out = tempfile::tempdir().unwrap();
+    let (t, o) = (tasks.path().to_str().unwrap(), out.path().to_str().unwrap());
+    let scripts = Scripts::new("small", |_, _, _| vec![bash("finish done ok")]);
+    cli(&run_args(t, o, &[]), &scripts).await;
+    let path = out.path().join("results.jsonl");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut rows: Vec<Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    rows[0]["outcome"] = "harness_error".into();
+    rows[0]["pass"] = false.into();
+    let body: Vec<String> = rows.iter().map(Value::to_string).collect();
+    std::fs::write(&path, body.join("\n") + "\n").unwrap();
+
+    let again = Scripts::new("small", |_, _, _| vec![bash("finish done ok")]);
+    let ran = cli(&run_args(t, o, &["--resume"]), &again).await;
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert_eq!(again.made.lock().unwrap().len(), 1);
+    assert_eq!(lines(out.path()).len(), 5);
+    assert_eq!(summary_attempts(out.path()), 4);
+}
+
+#[tokio::test]
+async fn resume_without_what_it_needs_exits_2() {
+    let tasks = two_tasks();
+    let t = tasks.path().to_str().unwrap();
+    let scripts = Scripts::new("small", |_, _, _| vec![bash("finish done ok")]);
+    // No --out.
+    let ran = cli(&["run", "--tasks", t, "--resume"], &scripts).await;
+    assert_eq!(ran.code, 2);
+    assert!(ran.stderr.contains("--out"), "{}", ran.stderr);
+    // No results.jsonl.
+    let empty = tempfile::tempdir().unwrap();
+    let o = empty.path().to_str().unwrap();
+    let ran = cli(&run_args(t, o, &["--resume"]), &scripts).await;
+    assert_eq!(ran.code, 2);
+    assert!(ran.stderr.contains("results.jsonl"), "{}", ran.stderr);
+    // Another model.
+    let out = tempfile::tempdir().unwrap();
+    let o = out.path().to_str().unwrap();
+    cli(&run_args(t, o, &[]), &scripts).await;
+    let ran = cli(&run_args(t, o, &["--resume", "--model", "large"]), &scripts).await;
+    assert_eq!(ran.code, 2);
+    assert!(
+        ran.stderr.contains("small") && ran.stderr.contains("large"),
+        "{}",
+        ran.stderr
+    );
+}
