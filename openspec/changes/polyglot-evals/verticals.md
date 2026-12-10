@@ -141,7 +141,8 @@ parent's fields with `serde(default)`. The summary gets the "Parent" and "Tokens
 - [ ] 4.3 outcomes: success -> `done`, money budget -> `budget_exhausted`, a timeout kill -> `budget_exhausted` with no process left, other errors -> `failed`; garbage or a missing CLI -> harness error
 - [ ] 4.4 the record holds the parent's tokens summed over models, cost, turns, denials and wall time; the transcript keeps only `assistant`, `user` and `result` events
 - [ ] 4.5 without `--arm` no parent arm runs and `claude` is never started; `--arm parent-alone` runs with no lakeija model configured; a missing `claude` exits 2 before any setup
-- [ ] 4.6 the summary shows the Parent and Tokens tables, and opens with the parent model and `claude --version`; an older `results.jsonl` line reads with zero parent numbers
+- [ ] 4.6 the summary shows the Parent table and the Tokens table, the Tokens table with each side's total, mean per attempt and mean per passed attempt; it opens with the parent model and `claude --version`; an older `results.jsonl` line reads with zero parent numbers
+- [ ] 4.7 at most one real `parent-alone` attempt on a fixture task confirms the flags on the installed `claude`; the result goes into the sub-issue for the PR body
 
 ## 5. The parent arm and the delegation shim <a id="v5-the-parent-arm-and-the-delegation-shim"></a>
 
@@ -159,7 +160,8 @@ parent's fields with `serde(default)`. The summary gets the "Parent" and "Tokens
   - parent-arms: The parent arm's tools; The parent arm's instructions; The parent's commands
     (`lakeija`); The shim runs lakeija; What lakeija gets through the shim; The delegation
     limit; The delegation log; What is measured from lakeija under a parent; lakeija's
-    transcripts under a parent; Parent options (`--max-delegations`, `--lakeija-bin`); The
+    transcripts under a parent; Patch numbers under a parent; Did the parent do the work
+    itself; Parent options (`--max-delegations`, `--lakeija-bin`); The
     parent arms need the CLI (the `lakeija` probe);
   - evals: Budget overrides (in the parent arm).
 - **Human step:** None
@@ -169,6 +171,9 @@ parent's fields with `serde(default)`. The summary gets the "Parent" and "Tokens
 - [ ] 5.1 the `parent` arm's CLI gets the tools `Bash`, `Read`, `Glob` and `Grep`, with `Bash` allowed only for `lakeija run`, `lakeija resume` and `test-python`, and instructions that name the delegation limit
 - [ ] 5.2 through the shim, the fake lakeija gets the harness's `LAKEIJA_` settings, the budget overrides and an attempt-private `XDG_STATE_HOME`; the fake `claude`'s environment and every output file hold no key or base URL
 - [ ] 5.3 a call over `--max-delegations` exits 5 with a `budget_exhausted` JSON result naming the limit and does not start lakeija; other subcommands, and a `--dir` outside the copy, exit 2
-- [ ] 5.4 the record sums lakeija's invocations, refusals, turns, tokens and wall time from the delegation log, takes command numbers from each session's final transcript, and keeps those transcripts; patch numbers show "-" for this arm
-- [ ] 5.5 a missing real `lakeija` exits 2 before any setup when `parent` is selected
-- [ ] 5.6 the README says how to import, prove and run the polyglot tasks in the three arms, what the parent may do, how to resume, that `--command-timeout-secs` below 180 cuts tests short, and that the numbers are not comparable with Aider's leaderboard
+- [ ] 5.4 the record sums lakeija's invocations, refusals, turns, tokens and wall time from the delegation log, takes command numbers from each session's final transcript, and keeps those transcripts
+- [ ] 5.5 patch calls and failed patch calls are counted from those transcripts (`apply-patch`, `apply_patch`, `git apply` and their exit codes); recoveries, fuzzy hunks and formats show "-" for this arm
+- [ ] 5.6 the record holds the successful delegations and whether the parent changed the copy outside every lakeija call (digests before and after each call); a fake `claude` that writes the solution file itself is marked, and a canned denied `Write` is counted; the summary counts passed attempts with no successful delegation and attempts with a parent change
+- [ ] 5.7 a missing real `lakeija` exits 2 before any setup when `parent` is selected
+- [ ] 5.8 the README says how to import, prove and run the polyglot tasks in the three arms, what the parent may do, how to resume, that `--command-timeout-secs` below 180 cuts tests short, and that the numbers are not comparable with Aider's leaderboard
+- [ ] 5.9 if a lakeija endpoint is in the environment, at most one real `parent` attempt on a fixture task, reported in the sub-issue; otherwise this is skipped and the sub-issue says so

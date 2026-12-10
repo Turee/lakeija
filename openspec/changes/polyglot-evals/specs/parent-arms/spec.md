@@ -200,13 +200,43 @@ The attempt SHALL keep the CLI's `assistant`, `user` and `result` events as
 In the `parent` arm the record's lakeija side SHALL be summed over every call in the delegation
 log that ran lakeija: invocations, refused calls, turns, input and output tokens, and wall time.
 It SHALL also hold the last lakeija outcome. The command numbers SHALL come from the final
-`messages.jsonl` of each session the attempt made. Patch numbers SHALL be left out for this arm.
-In `parent-alone` the lakeija side SHALL be zero.
+`messages.jsonl` of each session the attempt made. In `parent-alone` the lakeija side SHALL be
+zero.
 
 #### Scenario: Two delegations summed
 
 - **WHEN** a parent attempt makes a `run` that reports 2 turns and 100/20 tokens and a `resume` that reports 1 turn and 150/10 tokens
 - **THEN** the record has 2 invocations, 3 turns, 250 input and 30 output lakeija tokens
+
+### Requirement: Patch numbers under a parent
+
+In the `parent` arm the record SHALL count lakeija's patch calls and failed patch calls from the
+same transcripts. A patch call is a `bash` call whose command starts with `apply-patch`,
+`apply_patch` or `git apply`, and it failed when its exit code is not 0. Recoveries, fuzzy hunks
+and formats SHALL be left out for this arm, and the summary SHALL show them as `-`.
+
+#### Scenario: Patch calls from a transcript
+
+- **WHEN** a session's transcript holds an `apply-patch` call that exited 1, a `git apply` call that exited 0, and an `echo apply-patch` call
+- **THEN** the record has 2 patch calls and 1 failed patch call, and no recoveries or fuzzy numbers
+
+### Requirement: Did the parent do the work itself
+
+In the `parent` arm the record SHALL hold the number of delegations that ended with lakeija's
+outcome `done`. It SHALL also say whether the copy changed outside every lakeija call. For that,
+the shim SHALL record a digest of the copy's files before and after each call, and the harness
+SHALL compare these digests with the copy at the start and at the end of the parent's run. The
+number of permission denials SHALL be kept, as for every parent arm.
+
+#### Scenario: A write by the parent is seen
+
+- **WHEN** a fake `claude` makes one delegation that changes nothing, then writes the solution file itself, and its result reports one denied `Write`
+- **THEN** the record has 1 delegation, 0 successful delegations, the parent's change marked, and 1 permission denial
+
+#### Scenario: Only lakeija wrote
+
+- **WHEN** the fake `claude` runs `lakeija run` through the shim and the fake lakeija writes the solution file
+- **THEN** the record has 1 successful delegation and no change by the parent
 
 ### Requirement: lakeija's transcripts under a parent
 
