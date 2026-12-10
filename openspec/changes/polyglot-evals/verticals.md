@@ -81,13 +81,13 @@ design decision 2 says. `check.sh` is the one-line call of `polyglot grade`.
 
 **Acceptance:**
 
-- [ ] 2.1 `polyglot import --source <fixture> --out <dir>` writes the two good tasks, skips the broken one with a warning naming it, prints `<dir>`, and makes no network request
-- [ ] 2.2 a fetch from a local bare repository at a given commit lands in the cache, and is reused; a failing fetch exits 1, names git's error, and leaves no finished-looking source
-- [ ] 2.3 each task holds `exercise/`, `project/` without `.meta`/`.docs` but with `lakeija.json` registering `test-python`, a brief with the instructions, the append file and the rules naming the solution files, `task.json` with `check_timeout_secs` 240, `solution.sh` and `check.sh`
-- [ ] 2.4 `lakeija-evals prove --tasks <dir>` proves every imported task and exits 0; on a task whose check passes on the stub it exits 1 and names it
-- [ ] 2.5 the grade passes a correct solution, and fails an unsolved stub with rewritten tests; a stray `conftest.py` has no effect
-- [ ] 2.6 a `lakeija`-arm attempt with `ScriptedModel` on an imported task passes, having run the real `test-python` in the jail
-- [ ] 2.7 no file under the repository holds exercise text from the benchmark (the fixture is original)
+- [x] 2.1 `polyglot import --source <fixture> --out <dir>` writes the two good tasks, skips the broken one with a warning naming it, prints `<dir>`, and makes no network request
+- [x] 2.2 a fetch from a local bare repository at a given commit lands in the cache, and is reused; a failing fetch exits 1, names git's error, and leaves no finished-looking source
+- [x] 2.3 each task holds `exercise/`, `project/` without `.meta`/`.docs` but with `lakeija.json` registering `test-python`, a brief with the instructions, the append file and the rules naming the solution files, `task.json` with `check_timeout_secs` 240, `solution.sh` and `check.sh`
+- [x] 2.4 `lakeija-evals prove --tasks <dir>` proves every imported task and exits 0; on a task whose check passes on the stub it exits 1 and names it
+- [x] 2.5 the grade passes a correct solution, and fails an unsolved stub with rewritten tests; a stray `conftest.py` has no effect
+- [x] 2.6 a `lakeija`-arm attempt with `ScriptedModel` on an imported task passes, having run the real `test-python` in the jail
+- [x] 2.7 no file under the repository holds exercise text from the benchmark (the fixture is original)
 
 ## 3. Budget overrides and resumable runs <a id="v3-budget-overrides-and-resumable-runs"></a>
 
