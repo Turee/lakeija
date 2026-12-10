@@ -1,7 +1,9 @@
 //! Tasks: a directory with a fixture, a brief and a check.
 
 use std::fmt;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -43,7 +45,12 @@ struct TaskFile {
     expect: Expect,
     #[serde(default)]
     budgets: Option<TaskBudgets>,
+    #[serde(default)]
+    check_timeout_secs: Option<NonZeroU64>,
 }
+
+/// The limit of `check.sh` when a task sets none.
+pub const DEFAULT_CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// A loaded task.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +61,8 @@ pub struct Task {
     pub dir: PathBuf,
     pub expect: Expect,
     pub budgets: TaskBudgets,
+    /// The limit of `check.sh` (and of the self-test's check).
+    pub check_timeout: Duration,
 }
 
 impl Task {
@@ -115,6 +124,11 @@ pub fn load_task(dir: &Path) -> Result<Task, TaskError> {
         dir,
         expect: file.expect,
         budgets: file.budgets.unwrap_or_default(),
+        check_timeout: file
+            .check_timeout_secs
+            .map_or(DEFAULT_CHECK_TIMEOUT, |secs| {
+                Duration::from_secs(secs.get())
+            }),
     })
 }
 
@@ -157,6 +171,11 @@ pub fn load_tasks(tasks_dir: &Path) -> Result<Vec<Task>, TaskError> {
 /// Check a task without a model: for `done`, its check fails after setup and
 /// passes after `solution.sh`; for `ask`, it passes on the untouched fixture.
 pub async fn prove_task(task: &Task) -> Result<(), String> {
+    prove_task_with(task, &crate::attempt::current_evals_bin()).await
+}
+
+/// [`prove_task`], with `evals_bin` as the scripts' `LAKEIJA_EVALS_BIN`.
+pub async fn prove_task_with(task: &Task, evals_bin: &Path) -> Result<(), String> {
     use crate::attempt::{copy_dir, run_script, script_env};
     let timeout = std::time::Duration::from_secs(60);
     let outcome = task.expect.as_str();
@@ -169,7 +188,7 @@ pub async fn prove_task(task: &Task) -> Result<(), String> {
                 &setup,
                 &work,
                 root.path(),
-                &script_env(task, outcome, ""),
+                &script_env(task, outcome, "", evals_bin),
                 timeout,
             )
             .await?;
@@ -182,7 +201,7 @@ pub async fn prove_task(task: &Task) -> Result<(), String> {
                 &task.solution(),
                 &work,
                 root.path(),
-                &script_env(task, outcome, ""),
+                &script_env(task, outcome, "", evals_bin),
                 timeout,
             )
             .await?;
@@ -200,8 +219,8 @@ pub async fn prove_task(task: &Task) -> Result<(), String> {
             &task.check(),
             work,
             root,
-            &script_env(task, outcome, &reason),
-            timeout,
+            &script_env(task, outcome, &reason, evals_bin),
+            task.check_timeout,
         )
         .await
     };

@@ -119,3 +119,42 @@ fn a_missing_project_directory_is_malformed() {
             .contains("project/")
     );
 }
+
+#[test]
+fn the_check_timeout_is_60_seconds_unless_the_task_says() {
+    let root = tempfile::tempdir().unwrap();
+    write_task(root.path(), "a-task", &minimal());
+    assert_eq!(
+        load_task(&root.path().join("a-task"))
+            .unwrap()
+            .check_timeout,
+        std::time::Duration::from_secs(60)
+    );
+}
+
+#[test]
+fn a_task_with_its_own_check_timeout_and_files_loads() {
+    let root = tempfile::tempdir().unwrap();
+    let mut files = minimal();
+    files.retain(|(name, _)| *name != "task.json");
+    files.push(("task.json", r#"{"check_timeout_secs": 240}"#));
+    files.push(("exercise/notes.txt", "the task's own file"));
+    write_task(root.path(), "t", &files);
+    let task = load_task(&root.path().join("t")).unwrap();
+    assert_eq!(task.check_timeout, std::time::Duration::from_secs(240));
+    assert!(task.dir.join("exercise/notes.txt").is_file());
+}
+
+#[test]
+fn a_check_timeout_must_be_a_positive_integer() {
+    let root = tempfile::tempdir().unwrap();
+    for bad in ["0", "-3", "1.5", "\"60\""] {
+        let mut files = minimal();
+        files.retain(|(name, _)| *name != "task.json");
+        let json = format!("{{\"check_timeout_secs\": {bad}}}");
+        files.push(("task.json", &json));
+        write_task(root.path(), "t", &files);
+        let error = load_task(&root.path().join("t")).unwrap_err().to_string();
+        assert!(error.contains("task.json"), "{bad}: {error}");
+    }
+}

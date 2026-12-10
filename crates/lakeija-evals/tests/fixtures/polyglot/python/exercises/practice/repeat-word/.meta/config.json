@@ -1,0 +1,7 @@
+{
+  "files": {
+    "solution": ["repeat_word.py"],
+    "test": ["repeat_word_test.py"],
+    "example": [".meta/example.py"]
+  }
+}

@@ -20,6 +20,9 @@ pub struct Language {
     pub probe_args: &'static [&'static str],
     /// The jail's environment beyond `PATH`, `HOME` and `LANG`.
     pub env: &'static [(&'static str, &'static str)],
+    /// The rules at the end of an imported exercise's brief. `{solution}` is
+    /// the solution files, `{test}` the test command.
+    pub rules: &'static [&'static str],
 }
 
 /// Every language, by name.
@@ -31,6 +34,12 @@ pub const LANGUAGES: &[Language] = &[Language {
     args: &["-m", "pytest", "-q", "-p", "no:cacheprovider"],
     probe_args: &["-I", "-S", "-c", ""],
     env: &[("PYTHONDONTWRITEBYTECODE", "1")],
+    rules: &[
+        "Change only the solution files: {solution}. Do not edit the tests or add other files.",
+        "Keep the names of the functions and classes that are already there.",
+        "Use only the Python standard library.",
+        "Run the tests with `{test}`. It takes pytest's arguments, for example `{test} -k name`.",
+    ],
 }];
 
 /// The language called `name`.
