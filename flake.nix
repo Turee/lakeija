@@ -24,6 +24,8 @@
             pkgs.rustfmt
             pkgs.rust-analyzer
             pkgs.git
+            # The polyglot exercises' tests, run by `lakeija-evals sandbox-test python`.
+            (pkgs.python3.withPackages (ps: [ ps.pytest ]))
           ]
           # The jail of the `git` command; bubblewrap does not build on Darwin.
           ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.bubblewrap ];

@@ -13,6 +13,8 @@ use lakeija_config::{Dirs, ModelSettings};
 
 use crate::attempt::{Arm, ModelSource, Plan};
 use crate::baseline::BaselineFactory;
+use crate::language;
+use crate::sandbox::{self, DEFAULT_TIMEOUT};
 use crate::suite::run_suite;
 use crate::summary::{HostEntry, RunInfo, Summary, read_results, write_summary};
 use crate::task::load_tasks;
@@ -43,6 +45,41 @@ enum Command {
     /// runs of different models compare in one table. `--out` also writes
     /// `summary.json` and `summary.md` there.
     Report(ReportArgs),
+    /// Run a language's tests in a jail over a copy of this directory.
+    ///
+    /// `sandbox-test python [ARG]...` runs `python3 -m pytest -q -p
+    /// no:cacheprovider [ARG]...` once, in a bubblewrap jail with no network
+    /// and no home, over a temporary copy of the working directory: nothing
+    /// the tests write reaches it. Everything after the language goes to the
+    /// test program.
+    ///
+    /// Exit codes: the test program's own, 124 past the time limit, 126 when
+    /// no jail can be set up (the tests never run), 2 a usage error.
+    #[command(override_usage = "lakeija-evals sandbox-test [OPTIONS] <LANGUAGE> [ARG]...")]
+    SandboxTest(SandboxArgs),
+}
+
+#[derive(Args)]
+#[command(
+    subcommand_value_name = "LANGUAGE",
+    subcommand_help_heading = "Languages"
+)]
+struct SandboxArgs {
+    /// Stop the tests, and everything they started, after this many seconds.
+    #[arg(long, value_name = "SECS", default_value_t = DEFAULT_TIMEOUT.as_secs(),
+          value_parser = clap::value_parser!(u64).range(1..))]
+    timeout_secs: u64,
+    /// The language (python), then the test program's arguments, verbatim:
+    /// even `--help` and `--timeout-secs` after the language are the test
+    /// program's.
+    #[command(subcommand)]
+    language: SandboxLanguage,
+}
+
+#[derive(Subcommand)]
+enum SandboxLanguage {
+    #[command(external_subcommand)]
+    Named(Vec<String>),
 }
 
 #[derive(Args)]
@@ -123,6 +160,7 @@ pub async fn run_cli(
     let args = match command {
         Command::Run(args) => args,
         Command::Report(args) => return report(&args, out, err),
+        Command::SandboxTest(args) => return sandbox_test(&args, env, out, err).await,
     };
     let mut fail = |message: String| {
         let _ = writeln!(err, "lakeija-evals: {message}");
@@ -294,6 +332,49 @@ fn report(args: &ReportArgs, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     }
     let _ = write!(out, "{}", summary.to_markdown());
     0
+}
+
+/// `lakeija-evals sandbox-test`: the tests of a language, jailed, over a copy
+/// of the working directory.
+async fn sandbox_test(
+    args: &SandboxArgs,
+    env: &HashMap<String, String>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    let SandboxLanguage::Named(words) = &args.language;
+    let (name, test_args) = words
+        .split_first()
+        .map_or(("", &[][..]), |(name, rest)| (name.as_str(), rest));
+    let Some(language) = language::language(name) else {
+        let _ = writeln!(
+            err,
+            "lakeija-evals: unknown language `{name}` (languages: {})",
+            language::names().join(", ")
+        );
+        return 2;
+    };
+    let dir = match std::env::current_dir() {
+        Ok(dir) => dir,
+        Err(error) => {
+            let _ = writeln!(
+                err,
+                "lakeija-evals: cannot read the working directory: {error}"
+            );
+            return 126;
+        }
+    };
+    let run = sandbox::run_tests(
+        language,
+        &dir,
+        env.get("PATH").map(std::ffi::OsStr::new),
+        std::time::Duration::from_secs(args.timeout_secs),
+        test_args,
+    )
+    .await;
+    let _ = out.write_all(&run.stdout);
+    let _ = err.write_all(&run.stderr);
+    u8::try_from(run.exit_code).unwrap_or(1)
 }
 
 /// The current UTC time as `YYYYMMDDTHHMMSSZ`.
