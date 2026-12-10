@@ -45,12 +45,12 @@ one-shot bwrap jail over the copy, as design decision 4 says.
 
 **Acceptance:**
 
-- [ ] 1.1 `nix develop -c python3 -m pytest --version` works on Linux and Darwin (bwrap stays Linux only)
-- [ ] 1.2 `sandbox-test python` exits 0 on passing tests and 1 on a failing one, with pytest's report on stdout, and appends extra arguments (for example `-k name`)
-- [ ] 1.3 a test that connects to `1.1.1.1:80` fails, a test that reads the harness's home path fails, and a test's writes never reach the working directory
-- [ ] 1.4 `--timeout-secs 1` on a sleeping test exits 124 within a few seconds, names the limit, and leaves no python process
-- [ ] 1.5 a bwrap that cannot set up a jail gives exit 126 with bwrap's error, and pytest never runs
-- [ ] 1.6 the baseline arm's tests pass unchanged on the moved jail code
+- [x] 1.1 `nix develop -c python3 -m pytest --version` works on Linux and Darwin (bwrap stays Linux only)
+- [x] 1.2 `sandbox-test python` exits 0 on passing tests and 1 on a failing one, with pytest's report on stdout, and appends extra arguments (for example `-k name`)
+- [x] 1.3 a test that connects to `1.1.1.1:80` fails, a test that reads the harness's home path fails, and a test's writes never reach the working directory
+- [x] 1.4 `--timeout-secs 1` on a sleeping test exits 124 within a few seconds, names the limit, and leaves no python process
+- [x] 1.5 a bwrap that cannot set up a jail gives exit 126 with bwrap's error, and pytest never runs
+- [x] 1.6 the baseline arm's tests pass unchanged on the moved jail code
 
 ## 2. Polyglot import and grading <a id="v2-polyglot-import-and-grading"></a>
 
