@@ -141,13 +141,15 @@ For the arms with a parent, the summary SHALL also hold, per model and arm:
 - the parent's input, output, cache-read and cache-creation tokens and cost, in total and per
   attempt;
 - the parent's mean turns and wall time, and the mean lakeija invocations;
-- a token table that sets the parent's and lakeija's tokens side by side, in total and per
-  passed attempt.
+- a token table with, for each side (parent and lakeija), the total, the mean per attempt and
+  the mean per passed attempt;
+- the passed attempts with no successful delegation, and the attempts where the parent changed
+  the copy itself.
 
 #### Scenario: Both sides' tokens
 
 - **WHEN** a run has two `parent` attempts with parent input tokens 1000 and 3000, lakeija input tokens 500 and 700, cost 0.10 and 0.30, one passed
-- **THEN** the summary shows for `parent` 4000 parent input tokens, a total cost of 0.40, 1200 lakeija input tokens, and 4000 parent input tokens per passed attempt
+- **THEN** the summary shows for `parent` 4000 parent input tokens in total, 2000 per attempt and 4000 per passed attempt, a total cost of 0.40, and 1200 lakeija input tokens in total, 600 per attempt and 1200 per passed attempt
 
 ### Requirement: Budget overrides
 

@@ -1,7 +1,15 @@
 ## Approval
 
-- **Plan approval:** Pending
-- **Reviewed commit:** -
+- **Plan approval:** project orchestrator (in the operator's place), 2026-12-10: "plan APPROVED
+  at 10f6cfd by the project orchestrator (2026-12-10), all five verticals, tiers and models as
+  you set them". Choices (b) and (c) were accepted. On (a), patch numbers are kept, with a
+  cheap improvement: count patch calls and failures from the transcripts. On (d), the vertical 4
+  worker may make one real `parent-alone` attempt, and the vertical 5 worker one real `parent`
+  attempt only if a lakeija endpoint is available. The PR body says what was confirmed live.
+  Two notes were folded in without a second review: the Tokens table shows each side's total,
+  mean per attempt and mean per passed attempt; and an attempt where the parent did the work
+  itself is visible (decision 12).
+- **Reviewed commit:** 10f6cfd
 
 ## Context
 
@@ -206,9 +214,11 @@ the parent's context.
 - Command numbers come from `command_stats` over each session's final `messages.jsonl`, which
   holds the whole conversation after a resume.
 
-Patch numbers need `RecordingPatch` inside lakeija's process, and the CLI does not offer that.
-Rebuilding them from command text would be guesswork, so they are left out for the `parent`
-arm and the summary shows "-". The `lakeija` arm still measures them on the same tasks.
+Exact patch numbers need `RecordingPatch` inside lakeija's process, and the CLI does not offer
+that. As the approval asked, the `parent` arm counts only patch calls (a `bash` command starting
+`apply-patch`, `apply_patch` or `git apply`) and failed ones (a non-zero exit) from the same
+transcripts. Recoveries, fuzzy hunks and formats show "-". The `lakeija` arm still measures all
+of them on the same tasks.
 
 ### 9. Record and summary
 
@@ -222,8 +232,10 @@ The existing `turns`, `input_tokens`, `output_tokens` and `wall_time_secs` stay 
 numbers in every arm. `model` is lakeija's model, or the parent's model in `parent-alone`, and
 summary columns stay keyed by (model, arm). The summary adds:
 - a "Parent" table for the arms with a parent;
-- a "Tokens" table with both sides' totals, the means per attempt and per passed attempt, and
-  the cost.
+- a "Tokens" table with, for each side, the total, the mean per attempt and the mean per passed
+  attempt, and the cost. Tokens per solved task is the number the operator wants;
+- the count of passed attempts with no successful delegation, and of attempts where the parent
+  changed the copy itself.
 
 Using parent tokens per passed attempt as the headline comparison (`parent` against
 `parent-alone`) is the question "does delegating save parent tokens".
@@ -247,6 +259,24 @@ names them. A polyglot run is
   `parent` arm they reach lakeija as `LAKEIJA_MAX_TURNS`, `LAKEIJA_MAX_TOKENS`,
   `LAKEIJA_MAX_WALL_TIME_SECS` and `LAKEIJA_COMMAND_TIMEOUT_SECS` in `delegate.env`, which are
   the variables lakeija already reads.
+
+### 12. Seeing a parent that did the work itself
+
+The `parent` arm cannot edit, but this must be visible in the record, not only assumed. The
+record holds:
+- `lakeija_invocations`;
+- `lakeija_successful`, the calls whose lakeija outcome was `done`;
+- `parent_permission_denials`;
+- `parent_changed_files`.
+
+The shim hashes the copy's files (paths and contents, in sorted order) before and after each
+lakeija call, into the delegation log. The harness hashes the copy before the CLI starts and
+after it ends. A change between one lakeija call and the next, or between a call and the start
+or end of the run, is a change by the parent, and `parent_changed_files` is then true.
+`test-python` cannot cause such a change, because it works on a copy. The tests use the fake
+`claude` for both cases: a denial (a canned `permission_denials` entry for `Write`) and a write
+that gets around the rules (the fake writes the file itself). The real check that a `Write`
+is denied happens in the one real attempt, when there is one.
 
 ## Test Seams
 
