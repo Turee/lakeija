@@ -103,10 +103,10 @@ design decision 2 says. `check.sh` is the one-line call of `polyglot grade`.
 
 **Acceptance:**
 
-- [ ] 3.1 `--max-turns 2` ends an attempt of a task whose `task.json` says 50 after 2 turns with `budget_exhausted`; the other three options reach `RunSettings` the same way
-- [ ] 3.2 `--resume` on a directory with 3 of 4 attempts recorded runs only the fourth, and the summary counts 4
-- [ ] 3.3 a recorded harness error runs again, and the summary counts only its new record
-- [ ] 3.4 `--resume` without `--out`, without a `results.jsonl`, or with another model exits 2 naming the problem
+- [x] 3.1 `--max-turns 2` ends an attempt of a task whose `task.json` says 50 after 2 turns with `budget_exhausted`; the other three options reach `RunSettings` the same way
+- [x] 3.2 `--resume` on a directory with 3 of 4 attempts recorded runs only the fourth, and the summary counts 4
+- [x] 3.3 a recorded harness error runs again, and the summary counts only its new record
+- [x] 3.4 `--resume` without `--out`, without a `results.jsonl`, or with another model exits 2 naming the problem
 
 ## 4. The parent-alone arm <a id="v4-the-parent-alone-arm"></a>
 
