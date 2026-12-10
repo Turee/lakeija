@@ -303,9 +303,15 @@ pub(crate) fn script_env(
         ("GIT_COMMITTER_NAME", "lakeija evals"),
         ("GIT_COMMITTER_EMAIL", "evals@lakeija.invalid"),
         ("GIT_COMMITTER_DATE", date),
-        ("GIT_CONFIG_COUNT", "1"),
+        // `maintenance.auto` and `gc.auto` off: auto maintenance would run
+        // detached after a commit and take locks under `.git` late.
+        ("GIT_CONFIG_COUNT", "3"),
         ("GIT_CONFIG_KEY_0", "init.defaultBranch"),
         ("GIT_CONFIG_VALUE_0", "main"),
+        ("GIT_CONFIG_KEY_1", "maintenance.auto"),
+        ("GIT_CONFIG_VALUE_1", "false"),
+        ("GIT_CONFIG_KEY_2", "gc.auto"),
+        ("GIT_CONFIG_VALUE_2", "0"),
         ("GIT_CONFIG_GLOBAL", "/dev/null"),
         ("GIT_CONFIG_NOSYSTEM", "1"),
         ("LANG", "C.UTF-8"),
