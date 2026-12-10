@@ -136,13 +136,13 @@ parent's fields with `serde(default)`. The summary gets the "Parent" and "Tokens
 
 **Acceptance:**
 
-- [ ] 4.1 the fake `claude` is run in the copy with print mode, stream-json, `--model sonnet` (or `--parent-model`), the restricted and safe settings, denied prompts, the `parent-alone` tools with `Bash` allowed only for `test-python`, and the brief at the end of stdin; its environment has no `LAKEIJA_` variable
-- [ ] 4.2 `test-python` from `bin/` works for the fake, and `lakeija` is not found
-- [ ] 4.3 outcomes: success -> `done`, money budget -> `budget_exhausted`, a timeout kill -> `budget_exhausted` with no process left, other errors -> `failed`; garbage or a missing CLI -> harness error
-- [ ] 4.4 the record holds the parent's tokens summed over models, cost, turns, denials and wall time; the transcript keeps only `assistant`, `user` and `result` events
-- [ ] 4.5 without `--arm` no parent arm runs and `claude` is never started; `--arm parent-alone` runs with no lakeija model configured; a missing `claude` exits 2 before any setup
-- [ ] 4.6 the summary shows the Parent table and the Tokens table, the Tokens table with each side's total, mean per attempt and mean per passed attempt; it opens with the parent model and `claude --version`; an older `results.jsonl` line reads with zero parent numbers
-- [ ] 4.7 at most one real `parent-alone` attempt on a fixture task confirms the flags on the installed `claude`; the result goes into the sub-issue for the PR body
+- [x] 4.1 the fake `claude` is run in the copy with print mode, stream-json, `--model sonnet` (or `--parent-model`), the restricted and safe settings, denied prompts, the `parent-alone` tools with `Bash` allowed only for `test-python`, and the brief at the end of stdin; its environment has no `LAKEIJA_` variable
+- [x] 4.2 `test-python` from `bin/` works for the fake, and `lakeija` is not found
+- [x] 4.3 outcomes: success -> `done`, money budget -> `budget_exhausted`, a timeout kill -> `budget_exhausted` with no process left, other errors -> `failed`; garbage or a missing CLI -> harness error
+- [x] 4.4 the record holds the parent's tokens summed over models, cost, turns, denials and wall time; the transcript keeps only `assistant`, `user` and `result` events
+- [x] 4.5 without `--arm` no parent arm runs and `claude` is never started; `--arm parent-alone` runs with no lakeija model configured; a missing `claude` exits 2 before any setup
+- [x] 4.6 the summary shows the Parent table and the Tokens table, the Tokens table with each side's total, mean per attempt and mean per passed attempt; it opens with the parent model and `claude --version`; an older `results.jsonl` line reads with zero parent numbers
+- [x] 4.7 at most one real `parent-alone` attempt on a fixture task confirms the flags on the installed `claude`; the result goes into the sub-issue for the PR body
 
 ## 5. The parent arm and the delegation shim <a id="v5-the-parent-arm-and-the-delegation-shim"></a>
 
