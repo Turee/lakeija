@@ -8,8 +8,10 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
-use crate::attempt::{ModelSource, Plan, Record, attempt};
-use crate::summary::{HostEntry, HostTools, RunInfo, Summary, write_summary};
+use crate::attempt::{Arm, ModelSource, Plan, Record, attempt};
+use crate::summary::{
+    HostEntry, HostTools, RunInfo, Summary, last_per_attempt, read_results, write_summary,
+};
 
 /// Run every task x arm x repeat of `plan`, at most `plan.jobs` at a time.
 /// Each record is appended to `out/results.jsonl` and its transcript written
@@ -31,6 +33,16 @@ pub async fn run_suite(
         repeat: plan.repeat,
     }
     .write(out)?;
+    // On a resume, the attempts already recorded (harness errors excepted).
+    let done_before: Vec<(String, Arm, u32)> = if plan.resume {
+        last_per_attempt(&read_results(&out.join("results.jsonl"))?.0)
+            .into_iter()
+            .filter(|record| !record.is_harness_error())
+            .map(|record| (record.task, record.arm, record.attempt))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let results = Arc::new(Mutex::new(
         OpenOptions::new()
             .create(true)
@@ -43,6 +55,9 @@ pub async fn run_suite(
     for task in &plan.tasks {
         for &arm in &plan.arms {
             for number in 1..=plan.repeat {
+                if done_before.contains(&(task.name.clone(), arm, number)) {
+                    continue;
+                }
                 let (plan, models, results, permits) = (
                     plan.clone(),
                     models.clone(),
@@ -99,10 +114,17 @@ pub async fn run_suite(
     }
     records.sort_by_key(|(at, _)| *at);
     let records: Vec<Record> = records.into_iter().map(|(_, record)| record).collect();
+    // The summary covers the whole file, so that a resumed run counts the
+    // attempts of earlier invocations too.
+    let all = if plan.resume {
+        last_per_attempt(&read_results(&out.join("results.jsonl"))?.0)
+    } else {
+        records.clone()
+    };
     write_summary(
         out,
         &Summary::build(
-            &records,
+            &all,
             vec![HostEntry {
                 source: "this run".into(),
                 tools: Some(host),

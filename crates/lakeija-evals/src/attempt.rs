@@ -84,6 +84,21 @@ pub struct Plan {
     pub script_timeout: Duration,
     /// The program the scripts see as `LAKEIJA_EVALS_BIN`.
     pub evals_bin: PathBuf,
+    /// Budgets from the command line; each replaces a task's, the config's
+    /// and the default.
+    pub overrides: BudgetOverrides,
+    /// Continue the run in the output directory: skip the attempts it
+    /// records, except harness errors.
+    pub resume: bool,
+}
+
+/// Budgets given on the command line.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BudgetOverrides {
+    pub max_turns: Option<u32>,
+    pub max_tokens: Option<u64>,
+    pub max_wall_time_secs: Option<u64>,
+    pub command_timeout_secs: Option<u64>,
 }
 
 impl Plan {
@@ -98,6 +113,8 @@ impl Plan {
             dirs: Dirs::default(),
             script_timeout: Duration::from_secs(60),
             evals_bin: current_evals_bin(),
+            overrides: BudgetOverrides::default(),
+            resume: false,
         }
     }
 }
@@ -431,6 +448,19 @@ async fn work_in(
         .budgets
         .command_timeout_secs
         .map_or(budgets.command_timeout, Duration::from_secs);
+    let over = plan.overrides;
+    if let Some(turns) = over.max_turns {
+        settings.max_turns = turns;
+    }
+    if let Some(tokens) = over.max_tokens {
+        settings.max_tokens = tokens;
+    }
+    if let Some(secs) = over.max_wall_time_secs {
+        settings.max_wall_time = Duration::from_secs(secs);
+    }
+    if let Some(secs) = over.command_timeout_secs {
+        settings.shell.timeout = Duration::from_secs(secs);
+    }
     settings.shell.output_budget = budgets.output_budget_bytes;
     settings.shell.commands = config
         .commands

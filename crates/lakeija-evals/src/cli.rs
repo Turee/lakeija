@@ -11,7 +11,7 @@ use clap::{Args, Parser, Subcommand};
 use lakeija_agent::shadowed;
 use lakeija_config::{Dirs, ModelSettings};
 
-use crate::attempt::{Arm, ModelSource, Plan};
+use crate::attempt::{Arm, BudgetOverrides, ModelSource, Plan};
 use crate::baseline::BaselineFactory;
 use crate::language;
 use crate::polyglot;
@@ -198,6 +198,23 @@ struct RunArgs {
     /// Keep each attempt's copy of the project.
     #[arg(long)]
     keep: bool,
+    /// Most model requests per attempt, over every task's and config's.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+    max_turns: Option<u32>,
+    /// Most tokens per attempt, over every task's and config's.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
+    max_tokens: Option<u64>,
+    /// Longest wall time per attempt, over every task's and config's.
+    #[arg(long, value_name = "SECS", value_parser = clap::value_parser!(u64).range(1..))]
+    max_wall_time_secs: Option<u64>,
+    /// Longest single command, over every task's and config's.
+    #[arg(long, value_name = "SECS", value_parser = clap::value_parser!(u64).range(1..))]
+    command_timeout_secs: Option<u64>,
+    /// Continue the run in --out: skip the attempts its results.jsonl
+    /// records, except harness errors, which run again. Needs --out and the
+    /// same model.
+    #[arg(long)]
+    resume: bool,
 }
 
 /// Builds the model source from the loaded model settings.
@@ -273,6 +290,29 @@ pub async fn run_cli(
     if let Some(model) = &args.model {
         settings.model.clone_from(model);
     }
+    if args.resume {
+        let Some(dir) = &args.out else {
+            return fail("--resume needs --out <dir>, the directory of the run to continue".into());
+        };
+        let path = dir.join("results.jsonl");
+        let (records, _) = match read_results(&path) {
+            Ok(read) => read,
+            Err(_) => {
+                return fail(format!(
+                    "--resume needs a results.jsonl, and {} has none",
+                    path.display()
+                ));
+            }
+        };
+        if let Some(other) = records.iter().find(|record| record.model != settings.model) {
+            return fail(format!(
+                "--resume: {} was started with model `{}`, and this run uses `{}`",
+                dir.display(),
+                other.model,
+                settings.model
+            ));
+        }
+    }
     let models = match build_models(&settings) {
         Ok(models) => models,
         Err(message) => return fail(message),
@@ -317,6 +357,13 @@ pub async fn run_cli(
     plan.repeat = args.repeat;
     plan.jobs = args.jobs as usize;
     plan.keep = args.keep;
+    plan.resume = args.resume;
+    plan.overrides = BudgetOverrides {
+        max_turns: args.max_turns,
+        max_tokens: args.max_tokens,
+        max_wall_time_secs: args.max_wall_time_secs,
+        command_timeout_secs: args.command_timeout_secs,
+    };
     plan.env = env.clone();
     plan.dirs = dirs;
     let records = run_suite(Arc::new(plan), models, &out_dir, |record| {
