@@ -154,17 +154,17 @@ The README's evals section gains the agent arms, with a link to it.
 
 **Acceptance:**
 
-- [ ] 3.1 `--agent <dir> --arm fake --repeat 1` runs one attempt with arm `fake`. Without `--arm fake`, no adapter script runs. An unknown `--arm` name, or two adapters with one name, exit 2.
-- [ ] 3.2 Each of these exits 2 before any task is set up, naming the arm and the problem:
+- [x] 3.1 `--agent <dir> --arm fake --repeat 1` runs one attempt with arm `fake`. Without `--arm fake`, no adapter script runs. An unknown `--arm` name, or two adapters with one name, exit 2.
+- [x] 3.2 Each of these exits 2 before any task is set up, naming the arm and the problem:
   - a bwrap that cannot set up a jail;
   - a jail without pytest;
   - a failing probe;
   - a failing `locate`.
-- [ ] 3.3 An agent arm without a configured model exits 2 naming the missing setting, and no adapter script runs.
-- [ ] 3.4 The summary names `fake` with the probe's version. An agent row shows turns and tokens in the lakeija columns and `-` for patch numbers.
-- [ ] 3.5 `--resume` skips recorded agent attempts and reruns harness errors. `report` merges a run with agent arms and one without.
-- [ ] 3.6 `ADAPTERS.md` matches the code. The fake adapter in `tests/fixtures/agents/fake/` follows it. Nothing in the repository names an outside agent other than pi.
-- [ ] 3.7 `ADAPTERS.md` is enough to write an adapter for a Python-based agent without reading the harness source. It states exactly:
+- [x] 3.3 An agent arm without a configured model exits 2 naming the missing setting, and no adapter script runs.
+- [x] 3.4 The summary names `fake` with the probe's version. An agent row shows turns and tokens in the lakeija columns and `-` for patch numbers.
+- [x] 3.5 `--resume` skips recorded agent attempts and reruns harness errors. `report` merges a run with agent arms and one without.
+- [x] 3.6 `ADAPTERS.md` matches the code. The fake adapter in `tests/fixtures/agents/fake/` follows it. Nothing in the repository names an outside agent other than pi.
+- [x] 3.7 `ADAPTERS.md` is enough to write an adapter for a Python-based agent without reading the harness source. It states exactly:
   - what `locate` may bind (absolute existing paths, read-only, at the same path), with a Python virtualenv or interpreter as the example;
   - every variable `run` gets, and the jail's layout and `PATH`;
   - the JSON schema of `usage`'s line, with an example;
