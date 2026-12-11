@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""pi's usage (host): read pi's JSON events from stdin and print one line.
+
+Turns are the assistant `message_end` events. Input tokens are `input`,
+`cacheRead` and `cacheWrite`, so cached prompt tokens count as the lakeija
+arm's do; output tokens are `output`. Commands are the `tool_execution_end`
+events of the tool `bash`. pi's JSON mode exits 0 even when the model call
+failed, so `done` needs the last assistant message to have stopped with `stop`
+as well as exit code 0.
+"""
+import json
+import os
+import sys
+
+
+def count(value):
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+turns = input_tokens = output_tokens = commands = failed_commands = 0
+last = None
+for line in sys.stdin:
+    try:
+        event = json.loads(line)
+    except ValueError:
+        continue
+    if not isinstance(event, dict):
+        continue
+    kind = event.get("type")
+    if kind == "message_end":
+        message = event.get("message")
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        turns += 1
+        last = message
+        usage = message.get("usage")
+        if isinstance(usage, dict):
+            input_tokens += (
+                count(usage.get("input"))
+                + count(usage.get("cacheRead"))
+                + count(usage.get("cacheWrite"))
+            )
+            output_tokens += count(usage.get("output"))
+    elif kind == "tool_execution_end" and event.get("toolName") == "bash":
+        commands += 1
+        if event.get("isError") is True:
+            failed_commands += 1
+
+try:
+    code = int(os.environ.get("AGENT_EXIT_CODE", "0"))
+except ValueError:
+    code = 1
+
+if last is None:
+    outcome = "failed"
+    reason = "pi made no assistant message"
+    if code != 0:
+        reason += " and exited with code %d" % code
+else:
+    stop = last.get("stopReason")
+    if stop == "stop" and code == 0:
+        outcome, reason = "done", "pi finished"
+    elif stop == "stop":
+        outcome, reason = "failed", "pi exited with code %d" % code
+    else:
+        outcome = "failed"
+        error = last.get("errorMessage")
+        if isinstance(error, str) and error.strip():
+            reason = "pi stopped with %s: %s" % (stop, " ".join(error.split()))
+        else:
+            reason = "pi stopped with %s" % (stop,)
+        if code != 0:
+            reason += " and exited with code %d" % code
+
+print(
+    json.dumps(
+        {
+            "outcome": outcome,
+            "reason": reason,
+            "turns": turns,
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "commands": commands,
+            "failed_commands": failed_commands,
+        }
+    )
+)

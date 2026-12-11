@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# pi's run (jail): probe mode prints pi's version; attempt mode writes pi's
+# configuration under HOME and starts pi headless, with the prompt on stdin.
+set -eu
+
+if [ "$AGENT_MODE" = probe ]; then
+  exec "$PI_CLI" --version
+fi
+
+agent_dir="$HOME/.pi-agent"
+mkdir -p "$agent_dir"
+
+# models.json: one OpenAI-compatible provider at the relay. The key stays the
+# literal `$AGENT_API_KEY`, which pi resolves from its environment.
+# settings.json: the jail's bash as pi's shell (there is no /bin/bash on every
+# host).
+python3 -I - "$agent_dir" <<'PY'
+import json, os, sys
+
+agent_dir = sys.argv[1]
+models = {
+    "providers": {
+        "lakeija-evals": {
+            "baseUrl": os.environ["AGENT_BASE_URL"],
+            "api": "openai-completions",
+            "apiKey": "$AGENT_API_KEY",
+            "models": [{"id": os.environ["AGENT_MODEL"]}],
+        }
+    }
+}
+settings = {"shellPath": os.environ["PI_BASH"]}
+for name, value in (("models.json", models), ("settings.json", settings)):
+    with open(os.path.join(agent_dir, name), "w") as file:
+        json.dump(value, file, indent=2)
+        file.write("\n")
+PY
+
+export PI_OFFLINE=1
+export PI_CODING_AGENT_DIR="$agent_dir"
+exec "$PI_CLI" --mode json --no-session --agent-dir "$agent_dir" \
+  --no-extensions --no-skills --no-prompt-templates --no-themes \
+  --no-context-files --no-mcp --no-approve --offline \
+  --tools read,bash,edit,write \
+  --model "lakeija-evals/$AGENT_MODEL"

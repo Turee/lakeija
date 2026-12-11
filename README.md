@@ -577,6 +577,40 @@ The adapter contract, the jail's layout and `PATH`, every variable, the relay, t
 `usage`'s line, the exit codes and a worked example for a Python-based agent are in
 [`crates/lakeija-evals/ADAPTERS.md`](crates/lakeija-evals/ADAPTERS.md).
 
+##### The `pi` arm
+
+`--arm pi` runs pi (the `pi` coding agent command), an adapter that
+ships inside `lakeija-evals`, so it needs no `--agent`. It is the worked example of the contract.
+Install pi so that `pi` is on the `PATH`; without it the run exits 2 naming `pi`, before any task.
+
+What it runs: pi in JSON mode (`--mode json`), with the prompt on stdin, on the run's model
+(`--model`, else the configured one). Its `locate` resolves `pi` through its symlinks and binds
+pi's install directory (the directory above its outermost `node_modules`) read-only, with the
+directories of `node` and `bash` when they are outside the system directories.
+
+What pi sees in the jail:
+
+- A fresh agent directory under its `HOME` (`/home/agent/.pi-agent`), written for the attempt: a
+  `models.json` with one OpenAI-compatible provider at the relay's URL and the key given as the
+  name `$AGENT_API_KEY` (pi reads the placeholder from its environment), and a `settings.json`
+  that names the jail's `bash` as pi's shell. Your own `~/.pi` is never bound and never read.
+- Its tools are `read`, `bash`, `edit` and `write`. No extensions, skills, prompt templates,
+  themes, context files or MCP servers, no session, no project trust prompt, and offline: its
+  update, telemetry and package calls do not run.
+- Nothing is changed in pi's retry or thinking settings, as a user would run it. Each retry is a
+  model request, so the relay's count (`agent_requests`) can be more than `turns`.
+
+What `usage` reads from pi's events: `turns` are the assistant messages; `input_tokens` add the
+cached reads and writes to the prompt tokens, so the number compares with `lakeija`'s; the
+commands are pi's `bash` tool calls. The attempt is `done` when pi's last assistant message
+stopped on its own and pi exited 0. Pi's JSON mode exits 0 after a model error, so an error, a
+length stop or a missing answer is `failed`, with pi's message as the reason.
+
+What is not compared: pi's own tool set differs from `lakeija`'s virtual shell by design (a real
+bash with `python3` and pytest, against `lakeija`'s `test-python` and `apply-patch`), so a
+difference in turns or tokens is partly that. Patch numbers do not exist for pi, and the token and
+command-timeout budgets do not apply.
+
 #### What the parent may do
 
 The parent runs as `claude -p` in the attempt's copy, with the model from `--parent-model`
@@ -646,7 +680,7 @@ missing file, an unknown key, `done` without `solution.sh`) stops `run` with exi
 
 ```sh
 lakeija-evals run [--tasks DIR] [--task NAME]... \
-    [--arm lakeija|baseline|parent|parent-alone|<agent>]... [--agent DIR]... \
+    [--arm lakeija|baseline|parent|parent-alone|pi|<agent>]... [--agent DIR]... \
     [--repeat N] [--jobs N] [--model NAME] [--out DIR] [--keep] [--resume] \
     [--max-turns N] [--max-tokens N] [--max-wall-time-secs S] [--command-timeout-secs S] \
     [--parent-model NAME] [--max-delegations N] [--parent-timeout-secs S] \
@@ -661,7 +695,7 @@ config, as for `lakeija run`. Only `parent-alone` alone needs no lakeija model. 
 | --- | --- |
 | `--tasks <DIR>` | The tasks directory (default: the crate's `tasks/`) |
 | `--task <NAME>` | Run only this task; repeatable. An unknown name exits 2 |
-| `--arm <ARM>` | `lakeija`, `baseline`, `parent`, `parent-alone` or the name of a loaded agent adapter; repeatable. Default: `lakeija` and `baseline`. An unknown name exits 2 |
+| `--arm <ARM>` | `lakeija`, `baseline`, `parent`, `parent-alone`, `pi` (shipped adapter) or the name of a loaded agent adapter; repeatable. Default: `lakeija` and `baseline`. An unknown name exits 2 |
 | `--agent <DIR>` | Load an [agent adapter](crates/lakeija-evals/ADAPTERS.md); repeatable. It runs only when `--arm` names it |
 | `--repeat <N>` | Attempts per task and arm (default 3) |
 | `--jobs <N>` | Attempts at a time (default 1) |

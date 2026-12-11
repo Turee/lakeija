@@ -228,8 +228,9 @@ struct RunArgs {
     /// logged in), which may only delegate to lakeija; `parent-alone` runs it
     /// on its own, and needs no lakeija model. The parent arms run only when
     /// named. So do the agent arms: the name of an adapter given with
-    /// --agent. Each runs an outside coding agent in a bubblewrap jail on the
-    /// configured model, through a relay that keeps the key outside.
+    /// --agent, and `pi`, which ships with lakeija-evals. Each runs an outside
+    /// coding agent in a bubblewrap jail on the configured model, through a
+    /// relay that keeps the key outside.
     #[arg(long, value_name = "ARM")]
     arm: Vec<String>,
     /// Load an agent adapter from this directory (agent.json, locate, run and
@@ -381,6 +382,12 @@ pub async fn run_cli(
     // usage error. No script of one runs before it is selected.
     let adapters = match load_adapters(&args.agent) {
         Ok(adapters) => adapters,
+        Err(message) => return fail(message),
+    };
+    // A shipped adapter is written out only when `--arm` names it, into a
+    // directory that lives as long as the run.
+    let (_shipped_dir, adapters) = match with_shipped(&args.arm, adapters) {
+        Ok(found) => found,
         Err(message) => return fail(message),
     };
     let arms = match select_arms(&args.arm, &adapters) {
@@ -636,6 +643,43 @@ fn load_adapters(dirs: &[PathBuf]) -> Result<Vec<Adapter>, String> {
     Ok(adapters)
 }
 
+/// `adapters` and the shipped adapters that `names` selects, written into a
+/// temporary directory that the caller keeps until the run ends. A loaded
+/// adapter that has a shipped one's name is the same clash as two loaded ones.
+fn with_shipped(
+    names: &[String],
+    mut adapters: Vec<Adapter>,
+) -> Result<(Option<tempfile::TempDir>, Vec<Adapter>), String> {
+    let mut dir = None;
+    for shipped in crate::shipped::ALL {
+        let selected = names.iter().any(|name| name == shipped.name);
+        if let Some(loaded) = adapters.iter().find(|loaded| loaded.name == shipped.name) {
+            return Err(format!(
+                "the adapter in {} is named `{}`, which is the name of a shipped adapter",
+                loaded.dir.display(),
+                shipped.name
+            ));
+        }
+        if !selected {
+            continue;
+        }
+        let root = match &dir {
+            Some(root) => root,
+            None => dir.insert(
+                tempfile::Builder::new()
+                    .prefix("lakeija-evals-agents-")
+                    .tempdir()
+                    .map_err(|error| format!("cannot make a temporary directory: {error}"))?,
+            ),
+        };
+        let own = root.path().join(shipped.name);
+        std::fs::create_dir(&own)
+            .map_err(|error| format!("cannot make {}: {error}", own.display()))?;
+        adapters.push(shipped.write(&own)?);
+    }
+    Ok((dir, adapters))
+}
+
 /// The arms `--arm` names, once each, in order: the built-in ones and the
 /// loaded adapters'. No `--arm` is `lakeija` and `baseline`.
 fn select_arms(names: &[String], adapters: &[Adapter]) -> Result<Vec<Arm>, String> {
@@ -655,6 +699,12 @@ fn select_arms(names: &[String], adapters: &[Adapter]) -> Result<Vec<Arm>, Strin
                     .iter()
                     .map(|(name, _)| *name)
                     .chain(adapters.iter().map(|adapter| adapter.name.as_str()))
+                    .chain(
+                        crate::shipped::ALL
+                            .iter()
+                            .map(|shipped| shipped.name)
+                            .filter(|name| !adapters.iter().any(|a| a.name == *name)),
+                    )
                     .collect();
                 return Err(format!("unknown arm `{name}` (arms: {})", known.join(", ")));
             }

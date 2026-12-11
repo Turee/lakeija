@@ -1,0 +1,1 @@
+{"type":"message_end","message":{"role":"assistant","content":[],"usage":{"input":10,"output":3,"cacheRead":20,"cacheWrite":5},"stopReason":"stop"}}
