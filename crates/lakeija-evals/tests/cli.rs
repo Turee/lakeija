@@ -6,7 +6,7 @@ mod common;
 use std::process::Command;
 use std::sync::Arc;
 
-use common::{Scripts, bash, env_with_model, fixtures, solve};
+use common::{Scripts, adapter_copy, bash, env_with_model, fixtures, solve};
 use lakeija_evals::ModelSource;
 use lakeija_evals::cli::run_cli;
 use serde_json::Value;
@@ -612,4 +612,193 @@ async fn resume_without_what_it_needs_exits_2() {
         "{}",
         ran.stderr
     );
+}
+
+// ---- Agent arms: choosing them (vertical 3) ----
+
+/// `run --tasks <fixtures> --task a-task --repeat 1 --out <out>` and `extra`.
+fn agent_args(out: &std::path::Path, extra: &[&str]) -> Vec<String> {
+    let tasks = fixtures();
+    let mut args: Vec<String> = [
+        "run",
+        "--tasks",
+        tasks.to_str().unwrap(),
+        "--task",
+        "a-task",
+        "--repeat",
+        "1",
+        "--out",
+        out.join("o").to_str().unwrap(),
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect();
+    args.extend(extra.iter().map(|s| (*s).to_owned()));
+    args
+}
+
+async fn cli_with(args: &[String], scripts: &Arc<Scripts>) -> Ran {
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    cli(&refs, scripts).await
+}
+
+#[tokio::test]
+async fn a_loaded_adapter_runs_no_script_unless_selected() {
+    let out = tempfile::tempdir().unwrap();
+    let adapter = adapter_copy(&[("locate.sh", "touch locate-ran\necho '{}'\n")]);
+    let scripts = Scripts::new("small", |task, _, _| solve(task));
+    let args = agent_args(
+        out.path(),
+        &[
+            "--agent",
+            adapter.path().to_str().unwrap(),
+            "--arm",
+            "lakeija",
+        ],
+    );
+    let ran = cli_with(&args, &scripts).await;
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let arms: Vec<String> = lines(&out.path().join("o"))
+        .iter()
+        .map(|line| line["arm"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(arms, ["lakeija"]);
+    assert!(!adapter.path().join("locate-ran").exists());
+
+    // Without --arm at all, the default arms run and no adapter script does.
+    let out = tempfile::tempdir().unwrap();
+    let args = agent_args(out.path(), &["--agent", adapter.path().to_str().unwrap()]);
+    let _ = cli_with(&args, &scripts).await;
+    assert!(!adapter.path().join("locate-ran").exists());
+}
+
+#[tokio::test]
+async fn an_unknown_arm_exits_2_naming_it_and_the_known_ones() {
+    let out = tempfile::tempdir().unwrap();
+    let adapter = adapter_copy(&[("locate.sh", "touch locate-ran\necho '{}'\n")]);
+    let scripts = Scripts::new("small", |task, _, _| solve(task));
+    let args = agent_args(
+        out.path(),
+        &[
+            "--agent",
+            adapter.path().to_str().unwrap(),
+            "--arm",
+            "nosuch",
+        ],
+    );
+    let ran = cli_with(&args, &scripts).await;
+    assert_eq!(ran.code, 2, "{}", ran.stderr);
+    assert!(ran.stderr.contains("`nosuch`"), "{}", ran.stderr);
+    assert!(
+        ran.stderr.contains("lakeija") && ran.stderr.contains("fake"),
+        "{}",
+        ran.stderr
+    );
+    assert!(!out.path().join("o").exists());
+    assert!(!adapter.path().join("locate-ran").exists());
+}
+
+#[tokio::test]
+async fn two_adapters_with_one_name_exit_2_naming_both() {
+    let out = tempfile::tempdir().unwrap();
+    let (one, two) = (adapter_copy(&[]), adapter_copy(&[]));
+    let scripts = Scripts::new("small", |task, _, _| solve(task));
+    let args = agent_args(
+        out.path(),
+        &[
+            "--agent",
+            one.path().to_str().unwrap(),
+            "--agent",
+            two.path().to_str().unwrap(),
+            "--arm",
+            "lakeija",
+        ],
+    );
+    let ran = cli_with(&args, &scripts).await;
+    assert_eq!(ran.code, 2, "{}", ran.stderr);
+    assert!(ran.stderr.contains("`fake`"), "{}", ran.stderr);
+    for dir in [&one, &two] {
+        assert!(
+            ran.stderr.contains(dir.path().to_str().unwrap()),
+            "{}",
+            ran.stderr
+        );
+    }
+    assert!(!out.path().join("o").exists());
+}
+
+#[tokio::test]
+async fn a_malformed_adapter_exits_2_naming_its_directory_even_when_not_selected() {
+    let out = tempfile::tempdir().unwrap();
+    let adapter = adapter_copy(&[("agent.json", r#"{"contract": 1, "name": "baseline"}"#)]);
+    let scripts = Scripts::new("small", |task, _, _| solve(task));
+    let args = agent_args(
+        out.path(),
+        &[
+            "--agent",
+            adapter.path().to_str().unwrap(),
+            "--arm",
+            "lakeija",
+        ],
+    );
+    let ran = cli_with(&args, &scripts).await;
+    assert_eq!(ran.code, 2, "{}", ran.stderr);
+    assert!(
+        ran.stderr.contains(adapter.path().to_str().unwrap()) && ran.stderr.contains("baseline"),
+        "{}",
+        ran.stderr
+    );
+    assert!(!out.path().join("o").exists());
+}
+
+#[tokio::test]
+async fn a_base_url_the_relay_cannot_take_exits_2_before_any_script_runs() {
+    // `Scripts` has no endpoint, as a base URL the relay rejects leaves none.
+    let out = tempfile::tempdir().unwrap();
+    let adapter = adapter_copy(&[("locate.sh", "touch locate-ran\necho '{}'\n")]);
+    let scripts = Scripts::new("small", |task, _, _| solve(task));
+    let args = agent_args(
+        out.path(),
+        &["--agent", adapter.path().to_str().unwrap(), "--arm", "fake"],
+    );
+    let ran = cli_with(&args, &scripts).await;
+    assert_eq!(ran.code, 2, "{}", ran.stderr);
+    assert!(
+        ran.stderr.contains("`fake`") && ran.stderr.contains("relay"),
+        "{}",
+        ran.stderr
+    );
+    assert!(!ran.stderr.contains("fake-endpoint"), "{}", ran.stderr);
+    assert!(!out.path().join("o").exists());
+    assert!(!adapter.path().join("locate-ran").exists());
+}
+
+#[test]
+fn an_agent_arm_without_a_model_exits_2_and_no_script_runs() {
+    let out = tempfile::tempdir().unwrap();
+    let adapter = adapter_copy(&[("locate.sh", "touch locate-ran\necho '{}'\n")]);
+    let tasks = fixtures();
+    let path = std::env::var("PATH").unwrap();
+    let output = binary(
+        &[
+            "run",
+            "--tasks",
+            tasks.to_str().unwrap(),
+            "--agent",
+            adapter.path().to_str().unwrap(),
+            "--arm",
+            "fake",
+            "--out",
+            out.path().join("o").to_str().unwrap(),
+        ],
+        &[("PATH", &path)],
+    );
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("LAKEIJA_BASE_URL") && stderr.contains("LAKEIJA_MODEL"),
+        "{stderr}"
+    );
+    assert!(!out.path().join("o").exists());
+    assert!(!adapter.path().join("locate-ran").exists());
 }

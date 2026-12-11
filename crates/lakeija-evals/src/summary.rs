@@ -76,6 +76,16 @@ pub struct MadeWith {
     pub repeats: BTreeMap<String, u32>,
     /// The host tools of each run directory the summary covers.
     pub hosts: Vec<HostEntry>,
+    /// The version each agent arm's probe printed, from the records.
+    #[serde(default)]
+    pub agents: Vec<AgentVersion>,
+}
+
+/// An agent arm and the version its probe printed.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct AgentVersion {
+    pub arm: String,
+    pub version: String,
 }
 
 /// The host tools one run recorded, or `None` when it recorded none.
@@ -478,12 +488,26 @@ impl Summary {
             });
         }
 
+        // An attempt that failed before its probe's version was known holds
+        // none.
+        let mut agents: Vec<AgentVersion> = records
+            .iter()
+            .filter(|r| r.arm.is_agent() && !r.agent_version.is_empty())
+            .map(|r| AgentVersion {
+                arm: r.arm.to_string(),
+                version: r.agent_version.clone(),
+            })
+            .collect();
+        agents.sort();
+        agents.dedup();
+
         Self {
             made_with: MadeWith {
                 arms,
                 models,
                 repeats,
                 hosts,
+                agents,
             },
             columns,
             tasks,
@@ -546,6 +570,9 @@ impl Summary {
                 );
             }
         }
+        for agent in &made.agents {
+            let _ = writeln!(md, "- Agent arm `{}`: {}", agent.arm, cell(&agent.version));
+        }
         if self.skipped_lines > 0 {
             let _ = writeln!(
                 md,
@@ -582,18 +609,31 @@ impl Summary {
              harness errors |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n",
         );
         for t in &self.totals {
-            // Under a parent only the calls and their failures are seen.
-            let (recoveries, fuzzy) = if t.arm == Arm::Parent {
-                ("-".to_owned(), "-".to_owned())
+            // Under a parent only the calls and their failures are seen, and
+            // an outside agent has no patch numbers at all.
+            let (calls, failures, recoveries, fuzzy, not_found) = if t.arm.is_agent() {
+                let dash = || "-".to_owned();
+                (dash(), dash(), dash(), dash(), dash())
+            } else if t.arm == Arm::Parent {
+                (
+                    t.patch_calls.to_string(),
+                    rate_of(t.patch_failures, t.patch_failure_rate),
+                    "-".to_owned(),
+                    "-".to_owned(),
+                    format!("{:.2}", t.not_found_per_attempt),
+                )
             } else {
                 (
+                    t.patch_calls.to_string(),
+                    rate_of(t.patch_failures, t.patch_failure_rate),
                     rate_of(t.patch_recoveries, t.patch_recovery_rate),
                     t.patch_fuzzy.to_string(),
+                    format!("{:.2}", t.not_found_per_attempt),
                 )
             };
             let _ = writeln!(
                 md,
-                "| {} | {} | {} ({}/{}) | {:.1} | {:.0} | {:.1}s | {} | {} | {} | {} | {:.2} | {} |",
+                "| {} | {} | {} ({}/{}) | {:.1} | {:.0} | {:.1}s | {calls} | {failures} | {recoveries} | {fuzzy} | {not_found} | {} |",
                 cell(&t.model),
                 t.arm,
                 percent(Some(t.pass_rate)),
@@ -602,11 +642,6 @@ impl Summary {
                 t.mean_turns,
                 t.mean_tokens,
                 t.mean_wall_time_secs,
-                t.patch_calls,
-                rate_of(t.patch_failures, t.patch_failure_rate),
-                recoveries,
-                fuzzy,
-                t.not_found_per_attempt,
                 t.harness_errors,
             );
         }
@@ -639,6 +674,10 @@ impl Summary {
         md.push_str("\n## Most frequent failures\n");
         for table in &self.failures {
             let _ = write!(md, "\n### {} / {}\n\n", cell(&table.model), table.arm);
+            if table.arm.is_agent() {
+                md.push_str("Not measured for an agent arm.\n");
+                continue;
+            }
             if table.top.is_empty() {
                 md.push_str("No failed commands.\n");
                 continue;
@@ -1147,5 +1186,81 @@ mod tests {
             (0, 0, 0)
         );
         assert!(r.parent_models.is_empty() && r.parent_cost_usd == 0.0);
+    }
+
+    fn agent_record(name: &str, n: u32, version: &str) -> Record {
+        let mut r = record("t", "small", Arm::Agent(name.into()), n, true);
+        r.agent_version = version.into();
+        r.agent_requests = 2;
+        r
+    }
+
+    #[test]
+    fn an_agent_row_shows_dashes_for_the_patch_numbers_and_numbers_for_the_rest() {
+        let records = vec![
+            record("t", "small", Arm::Lakeija, 1, true),
+            agent_record("fake", 1, "fake-agent 0.1.0"),
+        ];
+        let md = Summary::build(&records, host()).to_markdown();
+        let row = md
+            .lines()
+            .find(|line| line.starts_with("| small | fake |"))
+            .unwrap_or_else(|| panic!("{md}"));
+        assert_eq!(
+            row,
+            "| small | fake | 100% (1/1) | 2.0 | 15 | 1.0s | - | - | - | - | - | 0 |"
+        );
+        // The lakeija row keeps its numbers.
+        let lakeija = md
+            .lines()
+            .find(|line| line.starts_with("| small | lakeija |"))
+            .unwrap();
+        assert!(
+            lakeija.contains("| 0 | 0 | 0 | 0 | 0.00 | 0 |"),
+            "{lakeija}"
+        );
+    }
+
+    #[test]
+    fn what_it_was_made_with_names_each_agents_version() {
+        let records = vec![
+            record("t", "small", Arm::Lakeija, 1, true),
+            agent_record("fake", 1, "fake-agent 0.1.0"),
+            agent_record("fake", 2, "fake-agent 0.1.0"),
+            agent_record("other", 1, "other 2.0"),
+            // A harness error before the probe's version was known.
+            agent_record("third", 1, ""),
+        ];
+        let summary = Summary::build(&records, host());
+        let named: Vec<(&str, &str)> = summary
+            .made_with
+            .agents
+            .iter()
+            .map(|agent| (agent.arm.as_str(), agent.version.as_str()))
+            .collect();
+        assert_eq!(
+            named,
+            [("fake", "fake-agent 0.1.0"), ("other", "other 2.0")]
+        );
+        let md = summary.to_markdown();
+        assert!(md.contains("- Agent arm `fake`: fake-agent 0.1.0"), "{md}");
+        assert!(md.contains("- Agent arm `other`: other 2.0"), "{md}");
+        assert!(!md.contains("`third`: "), "{md}");
+    }
+
+    #[test]
+    fn a_run_without_an_agent_arm_says_nothing_of_agents() {
+        let md =
+            Summary::build(&[record("t", "small", Arm::Lakeija, 1, true)], host()).to_markdown();
+        assert!(!md.contains("Agent arm"), "{md}");
+    }
+
+    #[test]
+    fn a_summary_json_without_agents_still_reads() {
+        let summary = Summary::build(&[record("t", "small", Arm::Lakeija, 1, true)], host());
+        let mut json: serde_json::Value = serde_json::from_str(&summary.to_json()).unwrap();
+        json["made_with"].as_object_mut().unwrap().remove("agents");
+        let read: Summary = serde_json::from_value(json).unwrap();
+        assert!(read.made_with.agents.is_empty());
     }
 }

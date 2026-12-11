@@ -501,7 +501,7 @@ is there to answer four questions with numbers:
    failures.
 
 It runs every task with the same model, loop, budgets and host commands (`finish`,
-`apply-patch`, `git`, your registered commands) in up to four arms, and reports pass rates, turns,
+`apply-patch`, `git`, your registered commands) in up to four arms (and in any agent arms you add), and reports pass rates, turns,
 tokens, wall time, failing commands and patch failures.
 
 ### The arms
@@ -529,6 +529,53 @@ only when `--arm` names them.
 
 `--arm baseline` needs bubblewrap (`bwrap`) and user namespaces. Without a working jail it
 refuses and exits 2; it never runs unjailed. `--arm lakeija` needs no jail.
+
+#### Agent arms
+
+An agent arm runs an outside coding agent, headless, on the same tasks, brief, model, check and
+turn and wall-time budgets as `lakeija`, so that the numbers compare. A small **adapter** (a
+directory with `agent.json` and the scripts `locate`, `run` and `usage`) says how to find the
+agent, start it and read its numbers. The harness does the rest. `--agent <dir>` loads an
+adapter, repeatable, and `--arm <name>` selects it; an adapter that is loaded and not selected
+runs no script. The model is the run's lakeija model, so a row of an agent arm and a `lakeija`
+row of the same model sit side by side.
+
+```sh
+lakeija-evals run --tasks "$tasks" --task <exercise> --repeat 1 \
+    --agent ./myadapter --arm myagent --arm lakeija
+```
+
+What the jail is, and what the agent sees:
+
+- Every agent runs in a bubblewrap jail, with no unjailed fallback. Its working directory is
+  `/work`, a copy of the task, and it has a private writable `HOME` (`/home/agent`) and `/tmp`.
+  It sees the host's system directories read-only (so its shell has `python3` with pytest,
+  `git`, `sed`, `grep`), the adapter, the prompt, and whatever `locate` binds read-only for the
+  agent's own runtime. It does not see your home directory, the task directory or the results.
+- `test-python` is there, with the command line and the 180-second limit that `sandbox-test`
+  has. The agent can also run `python3` and `pytest` itself: its shell is a real shell, which is
+  the very difference the comparison measures against `lakeija`'s virtual shell.
+- The jail has no network. The agent reaches the model through a relay: a plain-HTTP URL on
+  the jail's own loopback that forwards, to the configured base URL's path only, with the real
+  API key added outside the jail. The agent gets a placeholder key. The real key and base URL
+  are in no file, command line or environment, and no body is stored.
+- Budgets: the relay counts each `POST` as a turn and answers 429 past `--max-turns`, and the
+  jail is killed at `--max-wall-time-secs`. Both end the attempt as `budget_exhausted`, never as
+  a harness error, and the check still runs. The token and command-timeout budgets do not apply
+  to agent arms, and agents cannot `ask`, so a task that expects `ask` cannot pass in them.
+- The record's turns, tokens and command numbers come from the adapter's `usage`, its wall time
+  from the harness, and it also holds `agent_requests` (the relay's count, which cross-checks
+  `turns`) and `agent_version`. Patch numbers do not exist for an outside agent, and the summary
+  shows `-`. The summary's "made with" section names each agent arm with the version its probe
+  printed.
+- Before any task, `run` locates each selected agent, sets its jail up over an empty copy, checks
+  that `python3` imports `pytest` there, and runs the adapter's `run` in probe mode for the
+  version. Any failure, a malformed adapter, an unknown `--arm` name, or a model base URL that
+  the relay cannot forward to exits 2, naming the arm. An agent arm needs a configured model.
+
+The adapter contract, the jail's layout and `PATH`, every variable, the relay, the format of
+`usage`'s line, the exit codes and a worked example for a Python-based agent are in
+[`crates/lakeija-evals/ADAPTERS.md`](crates/lakeija-evals/ADAPTERS.md).
 
 #### What the parent may do
 
@@ -599,7 +646,7 @@ missing file, an unknown key, `done` without `solution.sh`) stops `run` with exi
 
 ```sh
 lakeija-evals run [--tasks DIR] [--task NAME]... \
-    [--arm lakeija|baseline|parent|parent-alone]... \
+    [--arm lakeija|baseline|parent|parent-alone|<agent>]... [--agent DIR]... \
     [--repeat N] [--jobs N] [--model NAME] [--out DIR] [--keep] [--resume] \
     [--max-turns N] [--max-tokens N] [--max-wall-time-secs S] [--command-timeout-secs S] \
     [--parent-model NAME] [--max-delegations N] [--parent-timeout-secs S] \
@@ -614,7 +661,8 @@ config, as for `lakeija run`. Only `parent-alone` alone needs no lakeija model. 
 | --- | --- |
 | `--tasks <DIR>` | The tasks directory (default: the crate's `tasks/`) |
 | `--task <NAME>` | Run only this task; repeatable. An unknown name exits 2 |
-| `--arm <ARM>` | `lakeija`, `baseline`, `parent` or `parent-alone`; repeatable. Default: `lakeija` and `baseline` |
+| `--arm <ARM>` | `lakeija`, `baseline`, `parent`, `parent-alone` or the name of a loaded agent adapter; repeatable. Default: `lakeija` and `baseline`. An unknown name exits 2 |
+| `--agent <DIR>` | Load an [agent adapter](crates/lakeija-evals/ADAPTERS.md); repeatable. It runs only when `--arm` names it |
 | `--repeat <N>` | Attempts per task and arm (default 3) |
 | `--jobs <N>` | Attempts at a time (default 1) |
 | `--model <NAME>` | The model's name, over the configured one |
@@ -630,12 +678,14 @@ config, as for `lakeija run`. Only `parent-alone` alone needs no lakeija model. 
 | `--lakeija-bin <PATH>` | The lakeija the `parent` arm delegates to |
 
 When a parent arm is selected, `run` first runs `claude --version`, and for `parent` also finds
-lakeija. If either fails, it exits 2 before any task is set up.
+lakeija. If either fails, it exits 2 before any task is set up. An agent arm is checked the same
+way (see [Agent arms](#agent-arms)).
 
 One line per finished attempt goes to stderr and the summary to stdout. Exit codes: 0 when every
 attempt ran, passed or not; 1 when an attempt was a harness error (setup, jail, check timeout,
-a parent CLI that cannot start or prints no result); 2 for a usage error, a missing model
-setting, a missing `claude` or `lakeija`, or a malformed task.
+a parent CLI that cannot start or prints no result, an agent's `usage` that fails); 2 for a
+usage error, a missing model setting, a missing `claude` or `lakeija`, a malformed task or
+adapter, or an agent arm that cannot be located, jailed or probed.
 
 #### Resuming a run
 
@@ -703,12 +753,15 @@ budgets allow, under lakeija's loop or Claude Code's.
   events (the parent arms). Other events, which carry host details, are dropped.
 - `transcripts/<task>.parent.<n>.lakeija.<k>.jsonl`: the final transcript of each lakeija
   session a `parent` attempt made, in the order they were made.
+- `transcripts/<task>.<arm>.<n>.agent.out` and `.agent.err`: an agent arm's stdout and stderr,
+  each cut at 8 MiB.
 - `summary.json` and `summary.md`: pass rates per task, model and arm, mean turns, tokens and
   wall time, patch failure and recovery rates, not-found commands per attempt, the ten most
   frequent failures, and the arms, models, repeats and host tools the run was made with. With a
   parent arm, also the parent model, `claude --version`, the delegation limit and the budget
   overrides, a "Parent" table and a "Tokens" table with each side's tokens in total, per attempt
   and per passed attempt.
+  With an agent arm, also the version its probe printed, as `- Agent arm \`name\`: version`.
 - `run.json`: what the run was made with, for `report` and `--resume`.
 
 No endpoint, API key or header is written to any of these files.

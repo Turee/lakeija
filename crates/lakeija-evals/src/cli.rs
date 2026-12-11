@@ -11,6 +11,7 @@ use clap::{Args, Parser, Subcommand};
 use lakeija_agent::shadowed;
 use lakeija_config::{Dirs, ModelSettings};
 
+use crate::agent::{self, Adapter};
 use crate::attempt::{Arm, BudgetOverrides, ModelSource, Plan};
 use crate::baseline::BaselineFactory;
 use crate::delegate;
@@ -40,8 +41,9 @@ enum Command {
     /// One line per finished attempt goes to stderr, the summary to stdout.
     ///
     /// Exit codes: 0 every attempt ran (passed or not), 1 an attempt was a
-    /// harness error, 2 a usage error, a missing model setting or a malformed
-    /// task.
+    /// harness error, 2 a usage error, a missing model setting, a malformed
+    /// task or adapter, or an agent arm that cannot be located, jailed or
+    /// probed.
     Run(RunArgs),
     /// Rebuild the summary from the results of one or more runs.
     ///
@@ -225,9 +227,15 @@ struct RunArgs {
     /// without them. `parent` runs headless Claude Code (the `claude` CLI,
     /// logged in), which may only delegate to lakeija; `parent-alone` runs it
     /// on its own, and needs no lakeija model. The parent arms run only when
-    /// named.
-    #[arg(long, value_name = "ARM", value_parser = built_in_arm())]
-    arm: Vec<Arm>,
+    /// named. So do the agent arms: the name of an adapter given with
+    /// --agent. Each runs an outside coding agent in a bubblewrap jail on the
+    /// configured model, through a relay that keeps the key outside.
+    #[arg(long, value_name = "ARM")]
+    arm: Vec<String>,
+    /// Load an agent adapter from this directory (agent.json, locate, run and
+    /// usage; see ADAPTERS.md); repeatable. It runs only when --arm names it.
+    #[arg(long, value_name = "DIR")]
+    agent: Vec<PathBuf>,
     /// Attempts per task and arm.
     #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..))]
     repeat: u32,
@@ -281,13 +289,6 @@ struct RunArgs {
     /// next to this program, else the one on the PATH.
     #[arg(long, value_name = "PATH")]
     lakeija_bin: Option<PathBuf>,
-}
-
-/// The parser of `--arm`: the built-in arms' names.
-fn built_in_arm() -> impl clap::builder::TypedValueParser<Value = Arm> {
-    use clap::builder::TypedValueParser;
-    clap::builder::PossibleValuesParser::new(Arm::BUILT_IN.iter().map(|(name, _)| *name))
-        .map(|name| Arm::from_name(&name))
 }
 
 fn positive_usd(text: &str) -> Result<f64, String> {
@@ -376,16 +377,15 @@ pub async fn run_cli(
         let _ = writeln!(err, "lakeija-evals: {message}");
         2
     };
-    let arms = if args.arm.is_empty() {
-        vec![Arm::Lakeija, Arm::Baseline]
-    } else {
-        let mut arms = Vec::new();
-        for arm in &args.arm {
-            if !arms.contains(arm) {
-                arms.push(arm.clone());
-            }
-        }
-        arms
+    // Every adapter given is loaded, selected or not: a malformed one is a
+    // usage error. No script of one runs before it is selected.
+    let adapters = match load_adapters(&args.agent) {
+        Ok(adapters) => adapters,
+        Err(message) => return fail(message),
+    };
+    let arms = match select_arms(&args.arm, &adapters) {
+        Ok(arms) => arms,
+        Err(message) => return fail(message),
     };
 
     // The parent arms need the Claude CLI: look at it before anything is set up.
@@ -477,6 +477,23 @@ pub async fn run_cli(
         None => Arc::new(ParentOnly(run_model.clone())),
     };
 
+    // An agent arm forwards to the model's own endpoint, through the relay:
+    // a base URL the relay cannot take stops the run here, once, not in every
+    // attempt.
+    let agent_names: Vec<&str> = arms
+        .iter()
+        .filter(|arm| arm.is_agent())
+        .map(Arm::as_str)
+        .collect();
+    if let Some(first) = agent_names.first()
+        && models.endpoint().is_none()
+    {
+        return fail(format!(
+            "agent arm `{first}`: the configured model base URL is not one the model relay can \
+             forward to (it must be an http or https URL with a host, and no query or fragment)"
+        ));
+    }
+
     let tasks_dir = args.tasks.clone().unwrap_or_else(default_tasks);
     let all = match load_tasks(&tasks_dir) {
         Ok(tasks) => tasks,
@@ -508,11 +525,32 @@ pub async fn run_cli(
         }
     }
 
+    // Each agent arm is located and probed in its jail before any task is
+    // set up, and never runs unjailed.
+    let mut prepared = Vec::new();
+    for adapter in adapters
+        .iter()
+        .filter(|adapter| arms.contains(&Arm::Agent(adapter.name.clone())))
+    {
+        match agent::prepare(
+            adapter,
+            env,
+            &crate::attempt::current_evals_bin(),
+            &run_model,
+        )
+        .await
+        {
+            Ok(ready) => prepared.push(ready),
+            Err(message) => return fail(message),
+        }
+    }
+
     let out_dir = args
         .out
         .clone()
         .unwrap_or_else(|| PathBuf::from("evals-out").join(utc_stamp()));
     let mut plan = Plan::new(tasks, arms);
+    plan.agents = prepared;
     plan.repeat = args.repeat;
     plan.jobs = args.jobs as usize;
     plan.keep = args.keep;
@@ -577,6 +615,55 @@ pub async fn run_cli(
         let _ = writeln!(err, "lakeija-evals: {}", record.reason);
     }
     u8::from(broken > 0)
+}
+
+/// Load each `--agent` directory. The error names the directory and the
+/// problem; two adapters of one name name both directories.
+fn load_adapters(dirs: &[PathBuf]) -> Result<Vec<Adapter>, String> {
+    let mut adapters: Vec<Adapter> = Vec::new();
+    for dir in dirs {
+        let adapter = Adapter::load(dir)?;
+        if let Some(first) = adapters.iter().find(|other| other.name == adapter.name) {
+            return Err(format!(
+                "two agent adapters are named `{}`: {} and {}",
+                adapter.name,
+                first.dir.display(),
+                adapter.dir.display()
+            ));
+        }
+        adapters.push(adapter);
+    }
+    Ok(adapters)
+}
+
+/// The arms `--arm` names, once each, in order: the built-in ones and the
+/// loaded adapters'. No `--arm` is `lakeija` and `baseline`.
+fn select_arms(names: &[String], adapters: &[Adapter]) -> Result<Vec<Arm>, String> {
+    if names.is_empty() {
+        return Ok(vec![Arm::Lakeija, Arm::Baseline]);
+    }
+    let mut arms = Vec::new();
+    for name in names {
+        let built_in = Arm::BUILT_IN.iter().find(|(known, _)| known == name);
+        let arm = match built_in {
+            Some((_, arm)) => arm.clone(),
+            None if adapters.iter().any(|adapter| &adapter.name == name) => {
+                Arm::Agent(name.clone())
+            }
+            None => {
+                let known: Vec<&str> = Arm::BUILT_IN
+                    .iter()
+                    .map(|(name, _)| *name)
+                    .chain(adapters.iter().map(|adapter| adapter.name.as_str()))
+                    .collect();
+                return Err(format!("unknown arm `{name}` (arms: {})", known.join(", ")));
+            }
+        };
+        if !arms.contains(&arm) {
+            arms.push(arm);
+        }
+    }
+    Ok(arms)
 }
 
 /// `lakeija-evals report`: merge the results of several runs into one summary.

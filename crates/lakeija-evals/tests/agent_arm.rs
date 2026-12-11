@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::model_server::{Answer, ModelServer};
-use common::{env_with_model, failing_bwrap, write_task};
+use common::{env_with_model, failing_bwrap, fake_adapter, write_task};
 use lakeija_agent::model::ModelClient;
 use lakeija_evals::agent::{self, Adapter, AgentArm, RELAY_PORT};
 use lakeija_evals::relay::Upstream;
@@ -23,10 +23,6 @@ const KEY: &str = "sk-test-123";
 
 fn evals_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_lakeija-evals"))
-}
-
-fn fake_adapter() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agents/fake")
 }
 
 /// The model `small` at the fake server's endpoint, with the key.
@@ -55,18 +51,8 @@ async fn server() -> ModelServer {
     }
 }
 
-/// A copy of the fake adapter, with the test's files (`scenario.sh`,
-/// `locate.sh`, `usage.sh`).
 fn adapter(files: &[(&str, &str)]) -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
-    for entry in std::fs::read_dir(fake_adapter()).unwrap() {
-        let entry = entry.unwrap();
-        std::fs::copy(entry.path(), dir.path().join(entry.file_name())).unwrap();
-    }
-    for (name, text) in files {
-        std::fs::write(dir.path().join(name), text).unwrap();
-    }
-    dir
+    common::adapter_copy(files)
 }
 
 /// One run of the arm `fake` on the tasks in `tasks`.
@@ -160,12 +146,13 @@ async fn run_on(
         .into_iter()
         .filter(|t| t.name == task)
         .collect();
-    let mut plan = Plan::new(tasks, vec![Arm::Agent("fake".into())]);
+    let agent = prepare(adapter).await;
+    let mut plan = Plan::new(tasks, vec![Arm::Agent(agent.adapter.name.clone())]);
     plan.env = setup.env;
     plan.evals_bin = evals_bin();
     plan.keep = setup.keep;
     plan.overrides = setup.overrides;
-    plan.agents = vec![prepare(adapter).await];
+    plan.agents = vec![agent];
     let models = Arc::new(Endpoint(
         Upstream::new(&server.base_url(), Some(KEY)).unwrap(),
     ));
@@ -782,4 +769,606 @@ async fn a_jail_that_fails_in_an_attempt_is_a_harness_error() {
     assert!(record.reason.contains("`fake`"), "{record:?}");
     assert!(record.reason.contains("Permission denied"), "{record:?}");
     assert!(!run.kept().join("work/ran").exists());
+}
+
+// ---- Through `lakeija-evals run` (vertical 3) ----
+
+/// What the built program printed and exited with.
+struct Ran {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+/// The built program with an empty environment plus the model at `server`
+/// (the key `KEY`) and the test's own `PATH`, or `path` when given.
+async fn lakeija_evals(args: &[String], server: Option<&ModelServer>, path: Option<&str>) -> Ran {
+    let own_path = std::env::var("PATH").unwrap();
+    let base_url = server.map_or_else(
+        || "http://fake-endpoint.invalid/v1".to_owned(),
+        ModelServer::base_url,
+    );
+    let output = tokio::process::Command::new(evals_bin())
+        .args(args)
+        .env_clear()
+        .env("PATH", path.unwrap_or(&own_path))
+        .env("LAKEIJA_BASE_URL", base_url)
+        .env("LAKEIJA_MODEL", "small")
+        .env("LAKEIJA_API_KEY", KEY)
+        .output()
+        .await
+        .unwrap();
+    Ran {
+        code: output.status.code(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
+}
+
+/// `run` of the arm `fake` of `adapter` on `a-task` of `tasks`, into `out`.
+fn run_args(tasks: &Path, adapter: &Path, out: &Path, repeat: &str, extra: &[&str]) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "run",
+        "--tasks",
+        tasks.to_str().unwrap(),
+        "--task",
+        "a-task",
+        "--agent",
+        adapter.to_str().unwrap(),
+        "--arm",
+        "fake",
+        "--repeat",
+        repeat,
+        "--out",
+        out.to_str().unwrap(),
+    ]
+    .iter()
+    .map(|word| (*word).to_owned())
+    .collect();
+    args.extend(extra.iter().map(|word| (*word).to_owned()));
+    args
+}
+
+fn results(out: &Path) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(out.join("results.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+const COUNTING_USAGE: &str = "cat > /dev/null\n\
+    echo '{\"outcome\":\"done\",\"reason\":\"ok\",\"turns\":2,\"input_tokens\":900,\
+    \"output_tokens\":120}'\n";
+
+#[tokio::test]
+async fn an_adapter_runs_through_the_program_and_the_summary_names_it() {
+    let server = server().await;
+    let root = tempfile::tempdir().unwrap();
+    let tasks = plain_task(root.path());
+    let adapter = adapter(&[
+        ("scenario.sh", "post > /dev/null\npost > /dev/null\n"),
+        ("usage.sh", COUNTING_USAGE),
+    ]);
+    let out = root.path().join("out");
+    let ran = lakeija_evals(
+        &run_args(&tasks, adapter.path(), &out, "1", &[]),
+        Some(&server),
+        None,
+    )
+    .await;
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let records = results(&out);
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0]["arm"], "fake");
+    assert_eq!(records[0]["agent_requests"], 2);
+    assert_eq!(records[0]["agent_version"], "fake-agent 0.1.0");
+    assert_eq!(server.got().len(), 2);
+    assert!(ran.stderr.contains("a-task fake #1"), "{}", ran.stderr);
+
+    // 3.4: the summary names the arm with the probe's version, and the row
+    // shows turns and tokens, and `-` for the patch numbers.
+    let summary = std::fs::read_to_string(out.join("summary.md")).unwrap();
+    assert!(ran.stdout.contains(&summary), "the summary is printed");
+    let made = summary
+        .lines()
+        .find(|line| line.contains("`fake`"))
+        .unwrap_or_else(|| panic!("{summary}"));
+    assert!(made.contains("fake-agent 0.1.0"), "{made}");
+    let row = summary
+        .lines()
+        .find(|line| line.starts_with("| small | fake |"))
+        .unwrap_or_else(|| panic!("{summary}"));
+    let cells: Vec<&str> = row.trim_matches('|').split('|').map(str::trim).collect();
+    assert_eq!(cells[3], "2.0", "mean turns: {row}");
+    assert_eq!(cells[4], "1020", "mean tokens: {row}");
+    assert_eq!(cells[6..11], ["-"; 5], "patch numbers: {row}");
+    let json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(out.join("summary.json")).unwrap()).unwrap();
+    assert_eq!(json["made_with"]["agents"][0]["arm"], "fake");
+    assert_eq!(
+        json["made_with"]["agents"][0]["version"],
+        "fake-agent 0.1.0"
+    );
+    // Neither the key nor the server's address is anywhere in the output.
+    let address = server.addr.to_string();
+    for (path, text) in files_under(&out) {
+        assert!(!text.contains(KEY), "{}", path.display());
+        assert!(!text.contains(&address), "{}", path.display());
+    }
+}
+
+/// Each of these ends the run with exit 2 before a task is set up.
+async fn assert_stops_before_any_task(
+    adapter: &Path,
+    path: Option<&str>,
+    problem: &[&str],
+) -> String {
+    let server = server().await;
+    let root = tempfile::tempdir().unwrap();
+    let tasks = plain_task(root.path());
+    let out = root.path().join("out");
+    let ran = lakeija_evals(
+        &run_args(&tasks, adapter, &out, "1", &[]),
+        Some(&server),
+        path,
+    )
+    .await;
+    assert_eq!(ran.code, Some(2), "{}", ran.stderr);
+    assert!(ran.stderr.contains("`fake`"), "{}", ran.stderr);
+    for word in problem {
+        assert!(ran.stderr.contains(word), "{word}: {}", ran.stderr);
+    }
+    assert!(!out.exists(), "no task may have been set up");
+    assert!(server.got().is_empty());
+    ran.stderr
+}
+
+#[tokio::test]
+async fn a_bwrap_that_cannot_set_up_a_jail_exits_2_naming_the_arm() {
+    let (_bwrap, path) = failing_bwrap();
+    let adapter = adapter(&[]);
+    assert_stops_before_any_task(
+        adapter.path(),
+        path.to_str(),
+        &["bwrap: setting up uid map: Permission denied"],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_jail_without_pytest_exits_2_naming_pytest() {
+    use std::os::unix::fs::PermissionsExt;
+    let tools = tempfile::tempdir().unwrap();
+    let python = tools.path().join("python3");
+    std::fs::write(
+        &python,
+        "#!/bin/sh\necho \"No module named 'pytest'\" >&2\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let dir = tools.path().display().to_string();
+    let adapter = adapter(&[(
+        "locate.sh",
+        &format!("echo '{{\"binds\":[\"{dir}\"],\"path\":[\"{dir}\"]}}'\n"),
+    )]);
+    assert_stops_before_any_task(adapter.path(), None, &["pytest"]).await;
+}
+
+#[tokio::test]
+async fn a_failing_probe_exits_2_naming_the_arm_and_its_stderr() {
+    let adapter = adapter(&[]);
+    std::fs::write(
+        adapter.path().join("run"),
+        "#!/bin/sh\necho 'no agent here' >&2\nexit 5\n",
+    )
+    .unwrap();
+    assert_stops_before_any_task(adapter.path(), None, &["no agent here"]).await;
+}
+
+#[tokio::test]
+async fn a_failing_locate_exits_2_naming_the_arm_and_its_stderr() {
+    let adapter = adapter(&[(
+        "locate.sh",
+        "echo 'fake-agent is not on the PATH' >&2\nexit 1\n",
+    )]);
+    assert_stops_before_any_task(adapter.path(), None, &["fake-agent is not on the PATH"]).await;
+}
+
+#[tokio::test]
+async fn resume_skips_recorded_agent_attempts_and_reruns_harness_errors() {
+    let server = server().await;
+    let root = tempfile::tempdir().unwrap();
+    let tasks = plain_task(root.path());
+    // The first `usage` of the adapter's life is broken; the later ones work.
+    let usage = format!(
+        "if [ -f seen ]; then\n{COUNTING_USAGE}else\ntouch seen\ncat > /dev/null\necho 'not json'\nfi\n"
+    );
+    let adapter = adapter(&[("scenario.sh", "post > /dev/null\n"), ("usage.sh", &usage)]);
+    let out = root.path().join("out");
+    let first = lakeija_evals(
+        &run_args(&tasks, adapter.path(), &out, "2", &[]),
+        Some(&server),
+        None,
+    )
+    .await;
+    assert_eq!(first.code, Some(1), "{}", first.stderr);
+    let outcomes: Vec<String> = results(&out)
+        .iter()
+        .map(|r| format!("{}:{}", r["attempt"], r["outcome"].as_str().unwrap()))
+        .collect();
+    assert_eq!(outcomes, ["1:harness_error", "2:done"]);
+
+    let again = lakeija_evals(
+        &run_args(&tasks, adapter.path(), &out, "2", &["--resume"]),
+        Some(&server),
+        None,
+    )
+    .await;
+    assert_eq!(again.code, Some(0), "{}", again.stderr);
+    let outcomes: Vec<String> = results(&out)
+        .iter()
+        .map(|r| format!("{}:{}", r["attempt"], r["outcome"].as_str().unwrap()))
+        .collect();
+    assert_eq!(outcomes, ["1:harness_error", "2:done", "1:done"]);
+    // Attempt 2 was not run again: one model request per attempt that ran.
+    assert_eq!(server.got().len(), 3);
+    assert!(
+        again
+            .stdout
+            .starts_with("1 of 1 attempts passed, 0 harness errors"),
+        "{}",
+        again.stdout
+    );
+    // The summary counts the last record of each attempt.
+    assert!(
+        again.stdout.contains("| a-task | 2/2 |"),
+        "{}",
+        again.stdout
+    );
+}
+
+#[tokio::test]
+async fn report_merges_a_run_with_agent_arms_and_one_without() {
+    let server = server().await;
+    let root = tempfile::tempdir().unwrap();
+    let tasks = plain_task(root.path());
+    let adapter = adapter(&[
+        ("scenario.sh", "post > /dev/null\n"),
+        ("usage.sh", COUNTING_USAGE),
+    ]);
+    let agent_out = root.path().join("agent");
+    let ran = lakeija_evals(
+        &run_args(&tasks, adapter.path(), &agent_out, "1", &[]),
+        Some(&server),
+        None,
+    )
+    .await;
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+
+    // A run of the lakeija arm only, with a scripted model, in process.
+    let plain_out = root.path().join("plain");
+    let scripts = common::Scripts::new("small", |_, _, _| vec![common::bash("finish done ok")]);
+    let args: Vec<String> = [
+        "run",
+        "--tasks",
+        tasks.to_str().unwrap(),
+        "--arm",
+        "lakeija",
+        "--repeat",
+        "1",
+        "--out",
+        plain_out.to_str().unwrap(),
+    ]
+    .iter()
+    .map(|word| (*word).to_owned())
+    .collect();
+    let models = scripts.clone();
+    let build = move |_: &lakeija_config::ModelSettings| Ok(models.clone() as Arc<dyn ModelSource>);
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let code =
+        lakeija_evals::cli::run_cli(&args, &env_with_model(), &build, &mut stdout, &mut stderr)
+            .await;
+    assert_eq!(code, 0, "{}", String::from_utf8_lossy(&stderr));
+
+    let merged = lakeija_evals(
+        &[
+            "report".to_owned(),
+            agent_out.display().to_string(),
+            plain_out.display().to_string(),
+        ],
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(merged.code, Some(0), "{}", merged.stderr);
+    assert!(
+        merged.stdout.contains("| small | fake |"),
+        "{}",
+        merged.stdout
+    );
+    assert!(
+        merged.stdout.contains("| small | lakeija |"),
+        "{}",
+        merged.stdout
+    );
+    assert!(
+        merged.stdout.contains("fake-agent 0.1.0"),
+        "{}",
+        merged.stdout
+    );
+}
+
+// ---- ADAPTERS.md (3.6, 3.7) ----
+
+/// The files `ADAPTERS.md` shows, by the name in the comment before each
+/// block (`<!-- file: dir/name -->`).
+fn documented_files() -> Vec<(String, String)> {
+    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("ADAPTERS.md"))
+        .expect("ADAPTERS.md");
+    let mut files = Vec::new();
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        let Some(name) = line
+            .strip_prefix("<!-- file: ")
+            .and_then(|rest| rest.strip_suffix(" -->"))
+        else {
+            continue;
+        };
+        let fence = lines.next().unwrap_or("");
+        assert!(fence.starts_with("```"), "{name}: no code block follows");
+        let body: Vec<&str> = lines
+            .by_ref()
+            .take_while(|l| !l.starts_with("```"))
+            .collect();
+        files.push((name.to_owned(), format!("{}\n", body.join("\n"))));
+    }
+    files
+}
+
+/// The documented adapter `dir`, written out with its executables marked.
+fn documented_adapter(dir: &str) -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    let out = tempfile::tempdir().unwrap();
+    let mut found = 0;
+    for (name, text) in documented_files() {
+        let Some(file) = name.strip_prefix(&format!("{dir}/")) else {
+            continue;
+        };
+        let path = out.path().join(file);
+        std::fs::write(&path, text).unwrap();
+        let script =
+            !file.ends_with(".json") && !file.ends_with(".py") && !file.ends_with(".jsonl");
+        let mode = if script { 0o755 } else { 0o644 };
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        found += 1;
+    }
+    assert!(found > 0, "ADAPTERS.md shows no {dir}/ adapter");
+    out
+}
+
+#[tokio::test]
+async fn the_minimal_adapter_of_adapters_md_runs_an_attempt() {
+    let server = loop {
+        let server = ModelServer::start(|_| {
+            Answer::json(r#"{"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":3}}"#)
+        })
+        .await;
+        if server.addr.port() != RELAY_PORT {
+            break server;
+        }
+    };
+    let adapter = documented_adapter("minimal");
+    let root = tempfile::tempdir().unwrap();
+    let tasks = plain_task(root.path());
+    let run = run_on(&tasks, "a-task", adapter.path(), &server, Setup::default()).await;
+    let record = run.record();
+    assert_eq!(record.arm, Arm::Agent("minimal".into()));
+    assert_eq!(record.outcome, "done", "{record:?}");
+    assert_eq!(record.reason, "the agent finished");
+    assert_eq!(
+        (record.turns, record.input_tokens, record.output_tokens),
+        (1, 7, 3),
+        "{record:?}"
+    );
+    assert_eq!(record.agent_requests, 1);
+    assert_eq!(record.agent_version, "minimal-agent 1.0");
+    assert!(record.pass, "{record:?}");
+    // The model got the prompt, through the relay, with the real key.
+    let got = server.got();
+    assert_eq!(got.len(), 1);
+    assert_eq!(
+        got[0].header("authorization"),
+        Some(format!("Bearer {KEY}").as_str())
+    );
+    assert!(got[0].body.contains("test-python"), "{}", got[0].body);
+    assert!(got[0].body.contains("Write the answer."), "{}", got[0].body);
+}
+
+#[tokio::test]
+async fn the_virtualenv_example_of_adapters_md_locates_a_virtualenv() {
+    let adapter = documented_adapter("venv");
+    let venv = tempfile::tempdir().unwrap();
+    std::fs::create_dir(venv.path().join("bin")).unwrap();
+    std::fs::write(venv.path().join("bin/myagent"), "#!/bin/sh\n").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            venv.path().join("bin/myagent"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    let python3 = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("python3"))
+        .find(|candidate| candidate.is_file())
+        .expect("python3 on the PATH")
+        .canonicalize()
+        .unwrap();
+    std::os::unix::fs::symlink(&python3, venv.path().join("bin/python")).unwrap();
+
+    let loaded = Adapter::load(adapter.path()).unwrap();
+    assert_eq!(loaded.name, "myagent");
+    let mut env = env_with_model();
+    env.insert("MYAGENT_VENV".into(), venv.path().display().to_string());
+    let located = agent::locate(&loaded, &env).await.unwrap();
+    assert_eq!(located.binds[0], venv.path());
+    assert_eq!(located.path, [venv.path().join("bin")]);
+    assert_eq!(
+        located.env.get("MYAGENT_CONFIG_DIR").map(String::as_str),
+        Some("/home/agent/.myagent")
+    );
+    // The interpreter's own installation is bound only outside the system
+    // directories.
+    let in_system = [
+        "/usr/",
+        "/nix/store/",
+        "/bin/",
+        "/lib/",
+        "/run/current-system/",
+    ]
+    .iter()
+    .any(|prefix| python3.starts_with(prefix));
+    assert_eq!(located.binds.len(), if in_system { 1 } else { 2 });
+
+    // Without the agent, locate says what to do.
+    env.insert("MYAGENT_VENV".into(), "/no/such/venv".into());
+    let error = agent::locate(&loaded, &env).await.unwrap_err();
+    assert!(error.contains("`myagent`"), "{error}");
+    assert!(error.contains("MYAGENT_VENV"), "{error}");
+
+    // Its `usage` reads the made-up events of the sample, cached tokens
+    // included in the input.
+    let sample = std::fs::read_to_string(adapter.path().join("sample.jsonl")).unwrap();
+    let usage = agent::usage(&loaded, &env, sample.as_bytes(), 0)
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            usage.outcome.as_str(),
+            usage.turns,
+            usage.input_tokens,
+            usage.output_tokens
+        ),
+        ("done", 2, 340, 30)
+    );
+    assert_eq!((usage.commands, usage.failed_commands), (2, 1));
+    let killed = agent::usage(&loaded, &env, sample.as_bytes(), 1)
+        .await
+        .unwrap();
+    assert_eq!(killed.outcome, "failed");
+    let cut = agent::usage(&loaded, &env, b"{\"type\":\"reply\"}\n", 0)
+        .await
+        .unwrap();
+    assert_eq!(cut.outcome, "failed");
+}
+
+#[test]
+fn every_script_shown_in_adapters_md_parses() {
+    let files = documented_files();
+    assert!(
+        files.len() >= 10,
+        "{:?}",
+        files.iter().map(|f| &f.0).collect::<Vec<_>>()
+    );
+    let scratch = tempfile::tempdir().unwrap();
+    for (name, text) in files {
+        let file = scratch.path().join(name.replace('/', "_"));
+        std::fs::write(&file, &text).unwrap();
+        let first = text.lines().next().unwrap_or("");
+        let status = if name.ends_with(".json") {
+            serde_json::from_str::<serde_json::Value>(&text).unwrap();
+            continue;
+        } else if name.ends_with(".jsonl") {
+            for line in text.lines() {
+                serde_json::from_str::<serde_json::Value>(line).unwrap();
+            }
+            continue;
+        } else if first.contains("python") || name.ends_with(".py") {
+            Command::new("python3")
+                .args([
+                    "-I",
+                    "-c",
+                    "import ast, sys; ast.parse(open(sys.argv[1]).read())",
+                ])
+                .arg(&file)
+                .status()
+        } else {
+            Command::new("sh").arg("-n").arg(&file).status()
+        };
+        assert!(status.unwrap().success(), "{name} does not parse");
+    }
+}
+
+#[test]
+fn adapters_md_names_what_the_harness_gives_and_asks() {
+    let text =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("ADAPTERS.md")).unwrap();
+    for word in [
+        // The jail's variables and places.
+        "AGENT_MODE",
+        "AGENT_MODEL",
+        "AGENT_BASE_URL",
+        "AGENT_API_KEY",
+        "AGENT_PROMPT_FILE",
+        "AGENT_EXIT_CODE",
+        "PYTHONDONTWRITEBYTECODE",
+        "TMPDIR",
+        "LANG",
+        "/work",
+        "/home/agent",
+        "/eval/adapter",
+        "/eval/prompt.md",
+        "/eval/bin",
+        "/eval/lakeija-evals",
+        "/eval/model.sock",
+        "test-python",
+        "127.0.0.1:8080",
+        // The contract's names.
+        "agent.json",
+        "contract",
+        "locate",
+        "usage",
+        "binds",
+        "path",
+        "env",
+        "LAKEIJA_",
+        "`lakeija`",
+        "`baseline`",
+        "`parent`",
+        "`parent-alone`",
+        // The usage line.
+        "outcome",
+        "reason",
+        "turns",
+        "input_tokens",
+        "output_tokens",
+        "commands",
+        "failed_commands",
+        "`done`",
+        "`failed`",
+        "budget_exhausted",
+        // The relay.
+        "403",
+        "429",
+        "502",
+        "Authorization",
+        "x-api-key",
+        "agent_requests",
+        "agent_version",
+        // Exit codes and caps.
+        "Exit 2",
+        "8 MiB",
+        "180-second",
+        "--agent",
+        "--arm",
+    ] {
+        assert!(text.contains(word), "ADAPTERS.md does not mention {word}");
+    }
+    // The jail's variables are the ones the harness sets, and no others.
+    assert!(
+        text.contains(&format!("http://127.0.0.1:{RELAY_PORT}")),
+        "the relay's port"
+    );
+    assert!(text.contains(agent::PLACEHOLDER_KEY) || text.contains("placeholder"));
 }
