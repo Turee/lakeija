@@ -1,7 +1,17 @@
 ## Approval
 
-- **Plan approval:** Pending
-- **Reviewed commit:** -
+- **Plan approval:** project orchestrator (for the operator), 2026-12-11: "pi-arm plan 84e0e2e:
+  approved, with these points to carry into the verticals." The points:
+  1. vertical 5 is run by the project orchestrator once the PR is green, and no worker reads the
+     key file;
+  2. one relay per attempt, safe with `--jobs 4` and several connections at once, with no short
+     timeouts, and a turn-limit or wall-time stop recorded as `budget_exhausted`;
+  3. nothing the relay logs or the record stores holds the base URL or the key, and bodies are
+     not stored;
+  4. `ADAPTERS.md` is enough to write a private adapter for a Python-based agent without reading
+     the harness source;
+  5. the summary's made-with section names each agent's version.
+- **Reviewed commit:** 84e0e2e
 
 ## Context
 
@@ -318,6 +328,4 @@ The same brief and check as every arm.
 
 ## Open Questions
 
-- Vertical 5 (one real `pi` attempt) needs the operator's endpoint on the runner, and someone to
-  look at the result. The recommendation is yes, with a single attempt on one polyglot task,
-  reported to the project orchestrator over the bus and never in the public issue or repository.
+- None left. Vertical 5 stays, and the project orchestrator runs it (approval point 1).
