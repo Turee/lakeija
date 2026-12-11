@@ -43,11 +43,14 @@
   retry. It bought one more task for $1.11.
 - **The planner did not save local tokens.** lakeija used more local tokens per task under the
   planner than alone.
+- **A few hard tasks carry the token spend.** In the `lakeija` arm the median task took 10 requests
+  and about 80,000 tokens; `sgf-parsing` alone (193 requests) is 51% of the arm's tokens, and
+  `connect`, `zebra-puzzle` and `bowling` are another 31%.
 - **Local token spend is almost all input.** About 98% of the local model's tokens are input: the
   growing conversation is sent again with every request.
 - **lakeija's shell has no Python.** The model tried `python3` and got "command not found" at least
-  22 times in the `lakeija` arm and 25 times in the `parent` arm. It cannot run the exercise's tests
-  with Python itself.
+  22 times in the `lakeija` arm and 25 times in the `parent` arm. It runs the exercise's tests through the
+  project command `test-python`, but it cannot run a Python snippet of its own to try something out.
 - **git fails in the task copies.** 15 and 8 commands ended with "not a git repository".
 - **Patches.** Alone, lakeija made 98 patch calls, of which 11 failed; 87 of 93 git-format diffs
   applied. Under the planner it made 3 patch calls.
