@@ -324,8 +324,9 @@ For each attempt the harness keeps, in the output directory:
 - `transcripts/<task>.<arm>.<n>.agent.err`: `run`'s stderr;
 
 each cut at 8 MiB. The attempt's copy and its `HOME` are removed after the attempt, unless
-`--keep` is given: then both are in the attempt's directory that the record names as `kept`
-(`work/` and `home/` in it). `results.jsonl` holds the record, with `agent_requests` and `agent_version`. The real
+`--keep` is given: then both are kept in the attempt's own directory (`work/` and `home/` in
+it), which the attempt's progress line on stderr names (`kept <dir>`). `results.jsonl` holds the
+record, with `agent_requests` and `agent_version`. The real
 key and base URL are in none of these, and the harness never writes them.
 
 ## Exit codes and errors
