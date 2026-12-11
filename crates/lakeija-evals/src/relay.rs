@@ -443,8 +443,8 @@ pub async fn run_jail_side(
             Ok(())
         });
     }
-    let mut child = child
-        .spawn()
+    let mut child = crate::spawn::retrying(|| child.spawn())
+        .await
         .map_err(|error| format!("cannot start {}: {error}", Path::new(program).display()))?;
     let pid = child.id().and_then(|pid| i32::try_from(pid).ok());
     let status = child.wait().await;

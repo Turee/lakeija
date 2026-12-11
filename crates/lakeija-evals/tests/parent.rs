@@ -63,9 +63,7 @@ cat '{canned}'
             canned = dir.path().join("canned").display(),
         );
         let path = dir.path().join("claude");
-        std::fs::write(&path, script).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        common::write_executable(&path, script);
         Self { dir }
     }
 
@@ -533,13 +531,10 @@ async fn a_broken_cli_version_exits_2_naming_the_problem() {
     tasks_with_one(tasks.path());
     let dir = tempfile::tempdir().unwrap();
     let bad = dir.path().join("claude");
-    std::fs::write(
+    common::write_executable(
         &bad,
         "#!/bin/sh\necho 'cannot start: broken install' >&2\nexit 3\n",
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let (code, _, err) = cli(
         &[
             "run",
@@ -658,9 +653,7 @@ exit $(cat "$D/code.$n" 2>/dev/null || echo 0)
             d = dir.path().display()
         );
         let path = dir.path().join("lakeija");
-        std::fs::write(&path, script).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        common::write_executable(&path, script);
         Self { dir }
     }
 

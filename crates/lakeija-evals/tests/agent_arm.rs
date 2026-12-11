@@ -238,12 +238,10 @@ fn a_bad_name_is_refused_naming_the_directory_and_the_name() {
 
 #[tokio::test]
 async fn locate_runs_without_lakeija_variables_and_its_finds_reach_run() {
-    use std::os::unix::fs::PermissionsExt;
     let server = server().await;
     let tools = tempfile::tempdir().unwrap();
     let tool = tools.path().join("tool.sh");
-    std::fs::write(&tool, "#!/bin/sh\necho tool-ran\n").unwrap();
-    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    common::write_executable(&tool, "#!/bin/sh\necho tool-ran\n");
     let dir = tools.path().display().to_string();
     let locate = format!(
         "env > locate.env\npwd > locate.pwd\n\
@@ -938,15 +936,12 @@ async fn a_bwrap_that_cannot_set_up_a_jail_exits_2_naming_the_arm() {
 
 #[tokio::test]
 async fn a_jail_without_pytest_exits_2_naming_pytest() {
-    use std::os::unix::fs::PermissionsExt;
     let tools = tempfile::tempdir().unwrap();
     let python = tools.path().join("python3");
-    std::fs::write(
+    common::write_executable(
         &python,
         "#!/bin/sh\necho \"No module named 'pytest'\" >&2\nexit 1\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let dir = tools.path().display().to_string();
     let adapter = adapter(&[(
         "locate.sh",
@@ -1128,7 +1123,6 @@ fn documented_files() -> Vec<(String, String)> {
 
 /// The documented adapter `dir`, written out with its executables marked.
 fn documented_adapter(dir: &str) -> tempfile::TempDir {
-    use std::os::unix::fs::PermissionsExt;
     let out = tempfile::tempdir().unwrap();
     let mut found = 0;
     for (name, text) in documented_files() {
@@ -1136,11 +1130,13 @@ fn documented_adapter(dir: &str) -> tempfile::TempDir {
             continue;
         };
         let path = out.path().join(file);
-        std::fs::write(&path, text).unwrap();
         let script =
             !file.ends_with(".json") && !file.ends_with(".py") && !file.ends_with(".jsonl");
-        let mode = if script { 0o755 } else { 0o644 };
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        if script {
+            common::write_executable(&path, text);
+        } else {
+            std::fs::write(&path, text).unwrap();
+        }
         found += 1;
     }
     assert!(found > 0, "ADAPTERS.md shows no {dir}/ adapter");
@@ -1190,15 +1186,7 @@ async fn the_virtualenv_example_of_adapters_md_locates_a_virtualenv() {
     let adapter = documented_adapter("venv");
     let venv = tempfile::tempdir().unwrap();
     std::fs::create_dir(venv.path().join("bin")).unwrap();
-    std::fs::write(venv.path().join("bin/myagent"), "#!/bin/sh\n").unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(
-            venv.path().join("bin/myagent"),
-            std::fs::Permissions::from_mode(0o755),
-        )
-        .unwrap();
-    }
+    common::write_executable(venv.path().join("bin/myagent"), "#!/bin/sh\n");
     let python3 = std::env::split_paths(&std::env::var_os("PATH").unwrap())
         .map(|dir| dir.join("python3"))
         .find(|candidate| candidate.is_file())

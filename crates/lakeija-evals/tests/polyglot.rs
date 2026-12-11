@@ -125,13 +125,10 @@ fn a_local_source_is_imported_without_the_network() {
     std::fs::create_dir_all(&fake).unwrap();
     let log = root.path().join("git-calls");
     let git_path = fake.join("git");
-    std::fs::write(
+    common::write_executable(
         &git_path,
         format!("#!/bin/sh\necho \"$@\" >> '{}'\nexit 1\n", log.display()),
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&git_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let path = std::env::join_paths(
         std::iter::once(fake).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )

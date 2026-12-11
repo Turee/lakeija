@@ -191,7 +191,8 @@ async fn host_script(
     extra: &[(&str, String)],
     stdin: Vec<u8>,
 ) -> Result<(Option<i32>, Vec<u8>, Vec<u8>), String> {
-    let mut child = Command::new(adapter.dir.join(script))
+    let mut command = Command::new(adapter.dir.join(script));
+    command
         .current_dir(&adapter.dir)
         .env_clear()
         .envs(host_script_env(env))
@@ -199,8 +200,9 @@ async fn host_script(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
+        .kill_on_drop(true);
+    let mut child = crate::spawn::retrying(|| command.spawn())
+        .await
         .map_err(|error| format!("cannot start `{script}`: {error}"))?;
     if let Some(mut pipe) = child.stdin.take() {
         // A script that does not read its input is no error.

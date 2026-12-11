@@ -131,13 +131,10 @@ pub fn minimal() -> Vec<(&'static str, &'static str)> {
 pub fn failing_bwrap() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let bwrap = dir.path().join("bwrap");
-    std::fs::write(
+    write_executable(
         &bwrap,
         "#!/bin/sh\necho 'bwrap: setting up uid map: Permission denied' >&2\nexit 1\n",
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&bwrap, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let path = std::env::join_paths(
         std::iter::once(dir.path().to_owned())
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
@@ -151,16 +148,51 @@ pub fn fake_adapter() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agents/fake")
 }
 
+/// Write `text` to `path` as an executable: created with its mode and
+/// written in one call, then closed.
+///
+/// A test process has other threads that fork. A child forked while this
+/// file is open for writing holds the descriptor until its `exec`, and `exec`
+/// of this file fails with `ETXTBSY` until then. So the descriptor is held
+/// as briefly as possible: no `copy`, no `chmod` after the write, no second
+/// write. (The harness retries a spawn that still meets `ETXTBSY`; see
+/// `lakeija_evals::spawn`.)
+pub fn write_executable(path: impl AsRef<Path>, text: impl AsRef<[u8]>) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o755)
+        .open(path.as_ref())
+        .unwrap();
+    file.write_all(text.as_ref()).unwrap();
+}
+
 /// A copy of the fake adapter, with the test's files (`scenario.sh`,
 /// `locate.sh`, `usage.sh`, or a replacement `run`).
 pub fn adapter_copy(files: &[(&str, &str)]) -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     for entry in std::fs::read_dir(fake_adapter()).unwrap() {
         let entry = entry.unwrap();
-        std::fs::copy(entry.path(), dir.path().join(entry.file_name())).unwrap();
+        let text = std::fs::read(entry.path()).unwrap();
+        let target = dir.path().join(entry.file_name());
+        if entry.metadata().unwrap().permissions().mode() & 0o111 != 0 {
+            write_executable(&target, text);
+        } else {
+            std::fs::write(&target, text).unwrap();
+        }
     }
     for (name, text) in files {
-        std::fs::write(dir.path().join(name), text).unwrap();
+        let target = dir.path().join(name);
+        // A replaced file keeps its kind: remove, then write anew.
+        let _ = std::fs::remove_file(&target);
+        if name.ends_with(".json") {
+            std::fs::write(&target, text).unwrap();
+        } else {
+            write_executable(&target, text);
+        }
     }
     dir
 }
