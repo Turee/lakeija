@@ -94,27 +94,27 @@ limit.
 
 **Acceptance:**
 
-- [ ] 2.1 Adapter loading accepts the minimal adapter, and rejects each malformation in the spec with a message naming the directory and the problem.
-- [ ] 2.2 `locate` runs without any `LAKEIJA_` variable. Its `binds` are mounted read-only and its `path` and `env` reach `run`. A failing `locate`, a relative path and an `AGENT_` variable name are each an error naming the arm.
-- [ ] 2.3 Inside the jail, `run`:
+- [x] 2.1 Adapter loading accepts the minimal adapter, and rejects each malformation in the spec with a message naming the directory and the problem.
+- [x] 2.2 `locate` runs without any `LAKEIJA_` variable. Its `binds` are mounted read-only and its `path` and `env` reach `run`. A failing `locate`, a relative path and an `AGENT_` variable name are each an error naming the arm.
+- [x] 2.3 Inside the jail, `run`:
   - is in `/work`, with `HOME=/home/agent` and `TMPDIR=/tmp`, both writable;
   - can run `python3 -c 'import pytest'`, `git --version`, `sed` and `grep`;
   - cannot see the harness's home directory;
   - gets the prompt on stdin and in `AGENT_PROMPT_FILE`, with `AGENT_MODEL`, the relay URL and the placeholder key.
-- [ ] 2.4 Writes to `/work` stay in the copy. Writes to `$HOME` and `/tmp` reach no host path outside the attempt's own directories.
-- [ ] 2.5 Turn and wall-time budgets, each ending `budget_exhausted` and never `failed` or a harness error:
+- [x] 2.4 Writes to `/work` stay in the copy. Writes to `$HOME` and `/tmp` reach no host path outside the attempt's own directories.
+- [x] 2.5 Turn and wall-time budgets, each ending `budget_exhausted` and never `failed` or a harness error:
   - `--max-turns 2` with three POSTs ends `budget_exhausted` naming the turn limit;
   - a sleeping `run` past a 1-second wall time ends `budget_exhausted` within a few seconds with no jail process left;
   - the check runs in both cases.
-- [ ] 2.6 **The solvability test.** On an imported polyglot fixture task:
+- [x] 2.6 **The solvability test.** On an imported polyglot fixture task:
   1. the fake `run` sees `test-python` fail;
   2. it fixes the solution file with `sed`;
   3. it sees `test-python` pass, through the real python3 and pytest in the jail;
   4. the attempt's grade passes.
-- [ ] 2.7 `usage`'s line fills turns, tokens and commands. `not json`, or a non-zero exit, makes a harness error naming the arm and `usage`. `failed` keeps its reason.
-- [ ] 2.8 `.agent.out` and `.agent.err` are kept and capped. The record holds `agent_requests` and `agent_version`. The attempt's home directory goes with the copy unless `--keep` is given.
-- [ ] 2.9 No file of the output directory, and nothing the fake `run` saved, holds the key `sk-test-123` or the fake server's address with its port.
-- [ ] 2.10 A `results.jsonl` line without the new fields still reads, and an agent record round-trips with its arm name.
+- [x] 2.7 `usage`'s line fills turns, tokens and commands. `not json`, or a non-zero exit, makes a harness error naming the arm and `usage`. `failed` keeps its reason.
+- [x] 2.8 `.agent.out` and `.agent.err` are kept and capped. The record holds `agent_requests` and `agent_version`. The attempt's home directory goes with the copy unless `--keep` is given.
+- [x] 2.9 No file of the output directory, and nothing the fake `run` saved, holds the key `sk-test-123` or the fake server's address with its port.
+- [x] 2.10 A `results.jsonl` line without the new fields still reads, and an agent record round-trips with its arm name.
 
 ## 3. Agent arms in `lakeija-evals run` <a id="v3-agent-arms-in-lakeija-evals-run"></a>
 
