@@ -4,6 +4,8 @@
 //! python3 with pytest and bwrap with user namespaces (the dev shell has
 //! them); like the baseline's tests they are never skipped.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
@@ -302,17 +304,14 @@ fn without_a_jail_the_command_exits_126_with_bwraps_error_and_pytest_never_runs(
     let fake = tempfile::tempdir().unwrap();
     let log = fake.path().join("calls");
     let bwrap = fake.path().join("bwrap");
-    std::fs::write(
+    common::write_executable(
         &bwrap,
         format!(
             "#!/bin/sh\necho \"$*\" >> '{}'\n\
              echo 'bwrap: setting up uid map: Permission denied' >&2\nexit 1\n",
             log.display()
         ),
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&bwrap, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let path = std::env::join_paths(
         std::iter::once(fake.path().to_owned())
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
