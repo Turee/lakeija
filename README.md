@@ -504,6 +504,8 @@ It runs every task with the same model, loop, budgets and host commands (`finish
 `apply-patch`, `git`, your registered commands) in up to four arms (and in any agent arms you add), and reports pass rates, turns,
 tokens, wall time, failing commands and patch failures.
 
+Reports of real runs are in [docs/evals](docs/evals/README.md), each pinned to the commit that ran.
+
 ### The arms
 
 `lakeija` and `baseline` are the default. The parent arms spend your Claude budget, so they run
