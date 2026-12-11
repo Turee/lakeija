@@ -43,7 +43,7 @@ async fn a_solved_task_passes_and_is_recorded() {
     assert_eq!(
         (
             record.task.as_str(),
-            record.arm,
+            record.arm.clone(),
             record.attempt,
             record.model.as_str(),
             record.outcome.as_str()

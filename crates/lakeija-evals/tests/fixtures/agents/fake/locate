@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# The fake adapter's locate, on the host in the adapter's directory: a test's
+# locate.sh, or nothing to bind.
+set -u
+if [ -f ./locate.sh ]; then
+  . ./locate.sh
+else
+  echo '{}'
+fi

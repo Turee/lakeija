@@ -13,6 +13,7 @@ use lakeija_agent::{Outcome, RegisteredCommand, RunSettings, shadowed};
 use lakeija_config::Dirs;
 use serde::{Deserialize, Serialize};
 
+use crate::agent::{self, AgentArm, AttemptSettings};
 use crate::baseline::BaselineFactory;
 use crate::delegate;
 use crate::measure::{
@@ -20,11 +21,12 @@ use crate::measure::{
     command_stats, patch_call_stats,
 };
 use crate::parent::{self, ParentOptions};
+use crate::relay::Upstream;
 use crate::task::{Expect, Task};
 
-/// The shell an attempt works through.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
-#[serde(rename_all = "snake_case")]
+/// The shell an attempt works through. It serializes as its plain name, so an
+/// agent arm's records name the adapter.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Arm {
     /// lakeija's virtual shell, as `lakeija run` has it.
     Lakeija,
@@ -37,27 +39,52 @@ pub enum Arm {
     Parent,
     /// Headless Claude Code does the work alone, with file tools and
     /// `test-python`, and no lakeija.
-    #[serde(rename = "parent-alone")]
     ParentAlone,
+    /// An outside coding agent, started by the adapter of this name, in its
+    /// own jail ([`crate::agent`]).
+    Agent(String),
 }
 
 impl Arm {
-    pub fn as_str(self) -> &'static str {
+    /// The built-in arms, by name.
+    pub const BUILT_IN: &[(&str, Arm)] = &[
+        ("lakeija", Arm::Lakeija),
+        ("baseline", Arm::Baseline),
+        ("parent", Arm::Parent),
+        ("parent-alone", Arm::ParentAlone),
+    ];
+
+    /// The arm called `name`: a built-in one, else an agent arm.
+    pub fn from_name(name: &str) -> Self {
+        Self::BUILT_IN
+            .iter()
+            .find(|(built_in, _)| *built_in == name)
+            .map_or_else(|| Self::Agent(name.to_owned()), |(_, arm)| arm.clone())
+    }
+
+    pub fn as_str(&self) -> &str {
         match self {
             Self::Lakeija => "lakeija",
             Self::Baseline => "baseline",
             Self::Parent => "parent",
             Self::ParentAlone => "parent-alone",
+            Self::Agent(name) => name,
         }
     }
 
     /// The arm's agent is headless Claude Code.
-    pub fn has_parent(self) -> bool {
+    pub fn has_parent(&self) -> bool {
         matches!(self, Self::Parent | Self::ParentAlone)
     }
 
-    /// The arm runs lakeija, so it needs a lakeija model.
-    pub fn runs_lakeija(self) -> bool {
+    /// The arm is an outside agent's.
+    pub fn is_agent(&self) -> bool {
+        matches!(self, Self::Agent(_))
+    }
+
+    /// The arm works on lakeija's model (it runs lakeija, or it is an agent
+    /// arm on the same model), so it needs one.
+    pub fn uses_lakeija_model(&self) -> bool {
         !matches!(self, Self::ParentAlone)
     }
 }
@@ -68,18 +95,41 @@ impl fmt::Display for Arm {
     }
 }
 
+impl Serialize for Arm {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for Arm {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        if name.is_empty() {
+            return Err(serde::de::Error::custom("an arm's name is empty"));
+        }
+        Ok(Self::from_name(&name))
+    }
+}
+
 /// Where an attempt's model comes from: one client per attempt.
 pub trait ModelSource: Send + Sync {
     /// The model's name, as records carry it.
     fn model_name(&self) -> String;
     /// The client for one attempt. Tests hand out a fresh scripted model.
     fn client(&self, task: &str, arm: Arm, attempt: u32) -> Arc<dyn ModelClient>;
+    /// The endpoint the agent arms' relay forwards to: the model's base URL
+    /// and key, held in memory. None: this source has no endpoint.
+    fn endpoint(&self) -> Option<Upstream> {
+        None
+    }
 }
 
 /// One client for every attempt.
 pub struct FixedModel {
     pub name: String,
     pub client: Arc<dyn ModelClient>,
+    /// The same model's endpoint, for the agent arms.
+    pub endpoint: Option<Upstream>,
 }
 
 impl ModelSource for FixedModel {
@@ -88,6 +138,9 @@ impl ModelSource for FixedModel {
     }
     fn client(&self, _: &str, _: Arm, _: u32) -> Arc<dyn ModelClient> {
         self.client.clone()
+    }
+    fn endpoint(&self) -> Option<Upstream> {
+        self.endpoint.clone()
     }
 }
 
@@ -115,6 +168,8 @@ pub struct Plan {
     pub resume: bool,
     /// How the parent arms run the Claude CLI.
     pub parent: ParentOptions,
+    /// The selected agent arms, located and probed.
+    pub agents: Vec<AgentArm>,
 }
 
 /// Budgets given on the command line.
@@ -162,6 +217,7 @@ impl Plan {
             overrides: BudgetOverrides::default(),
             resume: false,
             parent: ParentOptions::default(),
+            agents: Vec::new(),
         }
     }
 }
@@ -259,6 +315,12 @@ pub struct Record {
     /// In the `parent` arm: the copy changed outside every lakeija call.
     #[serde(default)]
     pub parent_changed_files: bool,
+    /// In an agent arm: the model requests the relay forwarded.
+    #[serde(default)]
+    pub agent_requests: u32,
+    /// In an agent arm: the version its probe printed.
+    #[serde(default)]
+    pub agent_version: String,
     /// The attempt's copy, when it was kept. Not part of the JSON.
     #[serde(skip)]
     pub kept: Option<PathBuf>,
@@ -409,14 +471,14 @@ pub(crate) async fn attempt(
     plan: &Plan,
     models: &dyn ModelSource,
     task: &Task,
-    arm: Arm,
+    arm: &Arm,
     number: u32,
 ) -> Attempted {
     let mut record = Record {
         task: task.name.clone(),
-        arm,
+        arm: arm.clone(),
         attempt: number,
-        model: if arm.runs_lakeija() {
+        model: if arm.uses_lakeija_model() {
             models.model_name()
         } else {
             plan.parent.model.clone()
@@ -455,6 +517,8 @@ pub(crate) async fn attempt(
         lakeija_successful: 0,
         lakeija_last_outcome: String::new(),
         parent_changed_files: false,
+        agent_requests: 0,
+        agent_version: String::new(),
         kept: None,
     };
     let mut transcript = Vec::new();
@@ -491,7 +555,7 @@ async fn work(
     plan: &Plan,
     models: &dyn ModelSource,
     task: &Task,
-    arm: Arm,
+    arm: &Arm,
     number: u32,
     record: &mut Record,
     out: Transcripts<'_>,
@@ -524,7 +588,7 @@ async fn work_in(
     plan: &Plan,
     models: &dyn ModelSource,
     task: &Task,
-    arm: Arm,
+    arm: &Arm,
     number: u32,
     root: &Path,
     work: &Path,
@@ -566,34 +630,22 @@ async fn work_in(
         };
         return parent_work(&attempt, &brief, record, files).await;
     }
-    let config = lakeija_config::load(&plan.env, &plan.dirs, work, &shadowed)
-        .map_err(|error| format!("config: {error}"))?;
-    let mut settings = RunSettings::new(work);
-    let budgets = config.budgets;
-    settings.max_turns = task.budgets.max_turns.unwrap_or(budgets.max_turns);
-    settings.max_tokens = task.budgets.max_tokens.unwrap_or(budgets.max_tokens);
-    settings.max_wall_time = task
-        .budgets
-        .max_wall_time_secs
-        .map_or(budgets.max_wall_time, Duration::from_secs);
-    settings.shell.timeout = task
-        .budgets
-        .command_timeout_secs
-        .map_or(budgets.command_timeout, Duration::from_secs);
-    let over = plan.overrides;
-    if let Some(turns) = over.max_turns {
-        settings.max_turns = turns;
+    let (mut settings, config) = run_settings(plan, task, work)?;
+    if let Arm::Agent(name) = arm {
+        let attempt = AgentAttempt {
+            plan,
+            models,
+            task,
+            number,
+            root,
+            work,
+            name,
+            max_turns: settings.max_turns,
+            max_wall_time: settings.max_wall_time,
+        };
+        return agent_work(&attempt, &brief, record, files).await;
     }
-    if let Some(tokens) = over.max_tokens {
-        settings.max_tokens = tokens;
-    }
-    if let Some(secs) = over.max_wall_time_secs {
-        settings.max_wall_time = Duration::from_secs(secs);
-    }
-    if let Some(secs) = over.command_timeout_secs {
-        settings.shell.timeout = Duration::from_secs(secs);
-    }
-    settings.shell.output_budget = budgets.output_budget_bytes;
+    settings.shell.output_budget = config.budgets.output_budget_bytes;
     settings.shell.commands = config
         .commands
         .into_iter()
@@ -613,7 +665,7 @@ async fn work_in(
         Arc::new(RecordingGit::new(&settings.project_dir, patches.clone())),
     ];
 
-    let baseline = (arm == Arm::Baseline).then(|| {
+    let baseline = (*arm == Arm::Baseline).then(|| {
         Arc::new(BaselineFactory::from_path(
             plan.env.get("PATH").map(std::ffi::OsStr::new),
         ))
@@ -622,7 +674,7 @@ async fn work_in(
         .clone()
         .map(|factory| factory as Arc<dyn ShellFactory>);
 
-    let client = models.client(&task.name, arm, number);
+    let client = models.client(&task.name, arm.clone(), number);
     let started = Instant::now();
     let result = lakeija_agent::run(&brief, &*client, settings, |_| {}).await;
     record.wall_time_secs = started.elapsed().as_secs_f64();
@@ -668,11 +720,155 @@ async fn work_in(
     Ok(())
 }
 
+/// The budgets of an attempt in `work`: lakeija's defaults, the copy's
+/// `lakeija.json`, the task's budgets, then the run's overrides; and the
+/// config they came from.
+fn run_settings(
+    plan: &Plan,
+    task: &Task,
+    work: &Path,
+) -> Result<(RunSettings, lakeija_config::Config), String> {
+    let config = lakeija_config::load(&plan.env, &plan.dirs, work, &shadowed)
+        .map_err(|error| format!("config: {error}"))?;
+    let mut settings = RunSettings::new(work);
+    let budgets = config.budgets;
+    settings.max_turns = task.budgets.max_turns.unwrap_or(budgets.max_turns);
+    settings.max_tokens = task.budgets.max_tokens.unwrap_or(budgets.max_tokens);
+    settings.max_wall_time = task
+        .budgets
+        .max_wall_time_secs
+        .map_or(budgets.max_wall_time, Duration::from_secs);
+    settings.shell.timeout = task
+        .budgets
+        .command_timeout_secs
+        .map_or(budgets.command_timeout, Duration::from_secs);
+    let over = plan.overrides;
+    if let Some(turns) = over.max_turns {
+        settings.max_turns = turns;
+    }
+    if let Some(tokens) = over.max_tokens {
+        settings.max_tokens = tokens;
+    }
+    if let Some(secs) = over.max_wall_time_secs {
+        settings.max_wall_time = Duration::from_secs(secs);
+    }
+    if let Some(secs) = over.command_timeout_secs {
+        settings.shell.timeout = Duration::from_secs(secs);
+    }
+    Ok((settings, config))
+}
+
+/// Where an attempt of an agent arm runs.
+struct AgentAttempt<'a> {
+    plan: &'a Plan,
+    models: &'a dyn ModelSource,
+    task: &'a Task,
+    number: u32,
+    /// The attempt's root: `work/`, `home/`, `eval-bin/`, the prompt and the
+    /// relay's socket.
+    root: &'a Path,
+    work: &'a Path,
+    /// The adapter's name.
+    name: &'a str,
+    max_turns: u32,
+    max_wall_time: Duration,
+}
+
+/// The rest of an attempt of an agent arm, after the copy and the setup: the
+/// agent in its jail behind the relay, `usage`, then the check.
+async fn agent_work(
+    at: &AgentAttempt<'_>,
+    brief: &str,
+    record: &mut Record,
+    files: &mut Vec<(String, String)>,
+) -> Result<(), String> {
+    let (plan, task, name) = (at.plan, at.task, at.name);
+    let Some(agent) = plan.agents.iter().find(|agent| agent.adapter.name == name) else {
+        return Err(format!("agent arm `{name}` was not located and probed"));
+    };
+    let Some(upstream) = at.models.endpoint() else {
+        return Err(format!(
+            "agent arm `{name}`: the model has no endpoint the relay can forward to"
+        ));
+    };
+    record.agent_version.clone_from(&agent.version);
+    let settings = AttemptSettings {
+        agent,
+        env: &plan.env,
+        evals_bin: &plan.evals_bin,
+        model: &record.model,
+        upstream,
+        max_turns: at.max_turns,
+        max_wall_time: at.max_wall_time,
+    };
+    let run = agent::run_attempt(&settings, at.root, at.work, &agent::prompt(brief)).await?;
+    let stem = format!("{}.{name}.{}", task.name, at.number);
+    files.push((
+        format!("{stem}.agent.out"),
+        String::from_utf8_lossy(&run.ran.stdout).into_owned(),
+    ));
+    files.push((
+        format!("{stem}.agent.err"),
+        String::from_utf8_lossy(&run.ran.stderr).into_owned(),
+    ));
+    record.wall_time_secs = run.ran.wall.as_secs_f64();
+    record.agent_requests = run.relay.forwarded;
+    let budget = if run.ran.killed {
+        Some(format!(
+            "the agent ran past its time limit of {}s and was killed",
+            at.max_wall_time.as_secs()
+        ))
+    } else if run.relay.refused {
+        Some(format!(
+            "the agent reached its turn limit of {}: the relay refused a model request",
+            at.max_turns
+        ))
+    } else {
+        None
+    };
+    match agent::usage(&agent.adapter, &plan.env, &run.ran.stdout, run.ran.code).await {
+        Ok(usage) => {
+            record.turns = usage.turns;
+            record.input_tokens = usage.input_tokens;
+            record.output_tokens = usage.output_tokens;
+            record.commands = usage.commands;
+            record.failed_commands = usage.failed_commands;
+            record.outcome = usage.outcome;
+            record.reason = usage.reason;
+        }
+        // An agent stopped at a budget may leave output `usage` cannot read:
+        // the budget is the outcome, not the harness.
+        Err(_) if budget.is_some() => {}
+        Err(error) => return Err(error),
+    }
+    if let Some(reason) = budget {
+        record.outcome = "budget_exhausted".into();
+        record.reason = reason;
+    }
+
+    let out = run_script(
+        &task.check(),
+        at.work,
+        at.root,
+        &script_env(task, &record.outcome, &record.reason, &plan.evals_bin),
+        task.check_timeout,
+    )
+    .await
+    .map_err(|error| format!("check.sh: {error}"))?;
+    record.check_output = tail(&out.text(), 2000);
+    let wanted = match task.expect {
+        Expect::Done => "done",
+        Expect::Ask => "ask",
+    };
+    record.pass = record.outcome == wanted && out.code == Some(0);
+    Ok(())
+}
+
 /// Where an attempt of a parent arm runs.
 struct ParentAttempt<'a> {
     plan: &'a Plan,
     task: &'a Task,
-    arm: Arm,
+    arm: &'a Arm,
     number: u32,
     /// The attempt's root: `work/`, `bin/` and, in the `parent` arm, `state/`.
     root: &'a Path,
@@ -691,7 +887,7 @@ async fn parent_work(
 ) -> Result<(), String> {
     let (plan, task, arm, number) = (at.plan, at.task, at.arm, at.number);
     let bin = at.root.join("bin");
-    let shim = if arm == Arm::Parent {
+    let shim = if *arm == Arm::Parent {
         Some(prepare_shim(at)?)
     } else {
         None
@@ -887,5 +1083,48 @@ fn outcome_name(outcome: Outcome) -> &'static str {
         Outcome::Failed => "failed",
         Outcome::BudgetExhausted => "budget_exhausted",
         Outcome::Error => "error",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A record as an older lakeija-evals wrote it: no agent fields.
+    const OLD_LINE: &str = r#"{"task":"t","arm":"parent-alone","attempt":1,"model":"m","outcome":"done","reason":"ok","expect":"done","pass":true,"check_output":"","turns":2,"input_tokens":3,"output_tokens":4,"wall_time_secs":1.5}"#;
+
+    #[test]
+    fn an_old_line_still_reads() {
+        let record: Record = serde_json::from_str(OLD_LINE).unwrap();
+        assert_eq!(record.arm, Arm::ParentAlone);
+        assert_eq!(record.agent_requests, 0);
+        assert_eq!(record.agent_version, "");
+    }
+
+    #[test]
+    fn every_arm_serializes_as_its_plain_name() {
+        for (name, arm) in Arm::BUILT_IN {
+            assert_eq!(serde_json::to_string(arm).unwrap(), format!("\"{name}\""));
+            assert_eq!(
+                &serde_json::from_str::<Arm>(&format!("\"{name}\"")).unwrap(),
+                arm
+            );
+        }
+        let fake = Arm::Agent("fake".into());
+        assert_eq!(serde_json::to_string(&fake).unwrap(), "\"fake\"");
+        assert_eq!(serde_json::from_str::<Arm>("\"fake\"").unwrap(), fake);
+        assert!(serde_json::from_str::<Arm>("\"\"").is_err());
+    }
+
+    #[test]
+    fn an_agent_record_round_trips_with_its_arm() {
+        let mut record: Record = serde_json::from_str(OLD_LINE).unwrap();
+        record.arm = Arm::Agent("fake".into());
+        record.agent_requests = 3;
+        record.agent_version = "fake-agent 0.1.0".into();
+        let line = serde_json::to_string(&record).unwrap();
+        assert!(line.contains(r#""arm":"fake""#), "{line}");
+        let back: Record = serde_json::from_str(&line).unwrap();
+        assert_eq!(back, record);
     }
 }

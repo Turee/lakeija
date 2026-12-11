@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# The fake adapter's usage, on the host: a test's usage.sh, or a canned line.
+set -u
+if [ -f ./usage.sh ]; then
+  . ./usage.sh
+else
+  cat > /dev/null
+  echo '{"outcome":"done","reason":"the fake agent finished","turns":1,"input_tokens":10,"output_tokens":5}'
+fi

@@ -7,6 +7,7 @@
 
 #![deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)]
 
+pub mod agent;
 pub mod attempt;
 pub mod baseline;
 pub mod cli;

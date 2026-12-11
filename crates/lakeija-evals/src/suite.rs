@@ -17,7 +17,7 @@ use crate::summary::{
 /// The model a run is started with: lakeija's, or the parent's when no arm
 /// runs lakeija.
 fn run_model(plan: &Plan, models: &dyn ModelSource) -> String {
-    if plan.arms.iter().any(|arm| arm.runs_lakeija()) {
+    if plan.arms.iter().any(|arm| arm.uses_lakeija_model()) {
         models.model_name()
     } else {
         plan.parent.model.clone()
@@ -85,9 +85,9 @@ pub async fn run_suite(
     let mut set = JoinSet::new();
     let mut index = 0usize;
     for task in &plan.tasks {
-        for &arm in &plan.arms {
+        for arm in &plan.arms {
             for number in 1..=plan.repeat {
-                if done_before.contains(&(task.name.clone(), arm, number)) {
+                if done_before.contains(&(task.name.clone(), arm.clone(), number)) {
                     continue;
                 }
                 let (plan, models, results, permits) = (
@@ -96,15 +96,16 @@ pub async fn run_suite(
                     results.clone(),
                     permits.clone(),
                 );
-                let (task, out) = (task.clone(), out.to_path_buf());
+                let (task, arm, out) = (task.clone(), arm.clone(), out.to_path_buf());
                 let at = index;
                 index += 1;
                 set.spawn(async move {
                     let _permit = permits.acquire_owned().await.ok();
-                    let done = attempt(&plan, &*models, &task, arm, number).await;
+                    let done = attempt(&plan, &*models, &task, &arm, number).await;
                     let mut error = None;
-                    // A parent arm has no lakeija transcript of its own.
-                    if !arm.has_parent() {
+                    // A parent arm or an agent arm has no lakeija
+                    // transcript of its own.
+                    if !arm.has_parent() && !arm.is_agent() {
                         let name = format!("{}.{}.{}.jsonl", task.name, arm, number);
                         let text: String = done
                             .transcript
