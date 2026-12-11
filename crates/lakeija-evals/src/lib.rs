@@ -16,6 +16,7 @@ pub mod language;
 pub mod measure;
 pub mod parent;
 pub mod polyglot;
+pub mod relay;
 pub mod sandbox;
 pub mod suite;
 pub mod summary;

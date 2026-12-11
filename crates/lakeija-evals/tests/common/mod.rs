@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod model_server;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};

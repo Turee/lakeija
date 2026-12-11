@@ -17,6 +17,7 @@ use crate::delegate;
 use crate::language;
 use crate::parent::{self, ParentOptions};
 use crate::polyglot;
+use crate::relay;
 use crate::sandbox::{self, DEFAULT_TIMEOUT};
 use crate::suite::run_suite;
 use crate::summary::{HostEntry, RunInfo, Summary, last_per_attempt, read_results, write_summary};
@@ -74,6 +75,23 @@ enum Command {
     /// The `parent` arm's delegation shim, which its `bin/lakeija` runs.
     #[command(hide = true)]
     Delegate(DelegateArgs),
+    /// An agent jail's half of the model relay: copies each connection on
+    /// --listen to --socket, runs the command and exits with its code.
+    #[command(hide = true)]
+    AgentRelay(AgentRelayArgs),
+}
+
+#[derive(Args)]
+struct AgentRelayArgs {
+    /// The address to listen on, in the jail.
+    #[arg(long, value_name = "ADDR")]
+    listen: String,
+    /// The relay's Unix socket.
+    #[arg(long, value_name = "PATH")]
+    socket: PathBuf,
+    /// The command to run, after `--`.
+    #[arg(last = true, required = true, allow_hyphen_values = true)]
+    command: Vec<std::ffi::OsString>,
 }
 
 #[derive(Args)]
@@ -335,6 +353,16 @@ pub async fn run_cli(
                 max_delegations: args.max_delegations,
             };
             return delegate::delegate(&shim, &args.args, out, err);
+        }
+        Command::AgentRelay(args) => {
+            return match relay::run_jail_side(&args.listen, &args.socket, &args.command).await {
+                // Exit codes are 0..=255, or 128 + a signal.
+                Ok(code) => u8::try_from(code).unwrap_or(1),
+                Err(message) => {
+                    let _ = writeln!(err, "lakeija-evals agent-relay: {message}");
+                    125
+                }
+            };
         }
     };
     let mut fail = |message: String| {

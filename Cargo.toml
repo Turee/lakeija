@@ -17,8 +17,12 @@ repository = "https://github.com/Turee/lakeija"
 [workspace.dependencies]
 async-trait = "0.1.92"
 bashkit = { version = "=0.23.0", features = ["realfs"] }
+bytes = "1.12.2"
 clap = { version = "4.6.10", features = ["derive"] }
+http-body-util = "0.1.5"
 httpdate = "1.0.3"
+hyper = { version = "1.13.1", features = ["http1", "server"] }
+hyper-util = { version = "0.1.21", features = ["tokio"] }
 jsonschema = { version = "0.65.0", default-features = false }
 lakeija-agent = { path = "crates/lakeija-agent" }
 lakeija-config = { path = "crates/lakeija-config" }
