@@ -40,7 +40,7 @@ pub const NO_JAIL_EXIT_CODE: i32 = 126;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How much of each output stream is kept.
-const STREAM_CAP: usize = 8 * 1024 * 1024;
+pub(crate) const STREAM_CAP: usize = 8 * 1024 * 1024;
 
 /// What a test run printed, and its exit code.
 #[derive(Debug, Default)]
@@ -250,7 +250,7 @@ fn copy_writable(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// Everything `reader` gives, up to [`STREAM_CAP`] bytes; the rest is read
 /// and dropped, so the writer never blocks.
-async fn read_capped(mut reader: impl tokio::io::AsyncRead + Unpin) -> Vec<u8> {
+pub(crate) async fn read_capped(mut reader: impl tokio::io::AsyncRead + Unpin) -> Vec<u8> {
     let mut kept = Vec::new();
     let mut chunk = [0u8; 8192];
     let mut dropped = 0usize;

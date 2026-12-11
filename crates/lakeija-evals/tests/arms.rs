@@ -63,7 +63,10 @@ async fn both_arms_pass_and_differ_only_in_arm_timings_and_the_description() {
     for pair in records.chunks(2) {
         let (lakeija, baseline) = (&pair[0], &pair[1]);
         assert!(lakeija.pass && baseline.pass, "{lakeija:?}\n{baseline:?}");
-        assert_eq!((lakeija.arm, baseline.arm), (Arm::Lakeija, Arm::Baseline));
+        assert_eq!(
+            (lakeija.arm.clone(), baseline.arm.clone()),
+            (Arm::Lakeija, Arm::Baseline)
+        );
         let mut same = baseline.clone();
         same.arm = Arm::Lakeija;
         same.wall_time_secs = lakeija.wall_time_secs;

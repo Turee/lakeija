@@ -269,12 +269,13 @@ pub struct Summary {
     pub skipped_lines: usize,
 }
 
-fn arm_rank(arm: Arm) -> u8 {
+fn arm_rank(arm: &Arm) -> u8 {
     match arm {
         Arm::Lakeija => 0,
         Arm::Baseline => 1,
         Arm::Parent => 2,
         Arm::ParentAlone => 3,
+        Arm::Agent(_) => 4,
     }
 }
 
@@ -289,20 +290,24 @@ impl Summary {
         for record in records {
             let column = Column {
                 model: record.model.clone(),
-                arm: record.arm,
+                arm: record.arm.clone(),
             };
             if !columns.contains(&column) {
                 columns.push(column);
             }
         }
         columns.sort_by(|a, b| {
-            (a.model.as_str(), arm_rank(a.arm)).cmp(&(b.model.as_str(), arm_rank(b.arm)))
+            (a.model.as_str(), arm_rank(&a.arm), a.arm.as_str()).cmp(&(
+                b.model.as_str(),
+                arm_rank(&b.arm),
+                b.arm.as_str(),
+            ))
         });
 
         let mut models: Vec<String> = columns.iter().map(|c| c.model.clone()).collect();
         models.dedup();
-        let mut arms: Vec<Arm> = columns.iter().map(|c| c.arm).collect();
-        arms.sort_by_key(|arm| arm_rank(*arm));
+        let mut arms: Vec<Arm> = columns.iter().map(|c| c.arm.clone()).collect();
+        arms.sort_by(|a, b| (arm_rank(a), a.as_str()).cmp(&(arm_rank(b), b.as_str())));
         arms.dedup();
 
         let in_column = |column: &Column| -> Vec<&Record> {
@@ -379,7 +384,7 @@ impl Summary {
             let passes = mine.iter().filter(|r| r.pass).count() as u32;
             totals.push(Total {
                 model: column.model.clone(),
-                arm: column.arm,
+                arm: column.arm.clone(),
                 attempts: mine.len() as u32,
                 passes,
                 harness_errors: mine.iter().filter(|r| r.is_harness_error()).count() as u32,
@@ -468,7 +473,7 @@ impl Summary {
             top.truncate(TOP_FAILURES);
             failures.push(FailureTable {
                 model: column.model.clone(),
-                arm: column.arm,
+                arm: column.arm.clone(),
                 top,
             });
         }
@@ -850,6 +855,8 @@ mod tests {
             lakeija_successful: 0,
             lakeija_last_outcome: String::new(),
             parent_changed_files: false,
+            agent_requests: 0,
+            agent_version: String::new(),
             kept: None,
         }
     }
@@ -1117,7 +1124,11 @@ mod tests {
         alone.model = "small".into();
         let summary = Summary::build(&[alone, delegating(1, true, 1, 1, false)], hosts);
         assert_eq!(
-            summary.columns.iter().map(|c| c.arm).collect::<Vec<_>>(),
+            summary
+                .columns
+                .iter()
+                .map(|c| c.arm.clone())
+                .collect::<Vec<_>>(),
             [Arm::Parent, Arm::ParentAlone]
         );
         assert!(summary.to_markdown().contains("delegation limit: 3"));

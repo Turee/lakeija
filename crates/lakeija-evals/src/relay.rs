@@ -386,7 +386,7 @@ fn strip_request_headers(headers: &mut HeaderMap) {
 
 /// The jail's half: listen on `listen` (the jail's loopback), copy each
 /// connection to the Unix socket at `socket`, run `command` as a child with
-/// this process's environment and standard streams, and return its exit code
+/// this process's environment less `PWD` and its standard streams, and return its exit code
 /// (128 + the signal that ended it). The child's process group is killed when
 /// it ends, and the child dies with this process.
 pub async fn run_jail_side(
@@ -425,8 +425,11 @@ pub async fn run_jail_side(
     });
 
     let mut child = tokio::process::Command::new(program);
+    // bwrap sets `PWD` after its `--chdir`, and no option unsets it: the
+    // child gets only the variables the jail was given.
     child
         .args(args)
+        .env_remove("PWD")
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())

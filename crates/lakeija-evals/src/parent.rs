@@ -80,8 +80,8 @@ const PARENT_ALLOWED: &str =
     "Bash(lakeija run:*),Bash(lakeija resume:*),Bash(test-python:*),Read,Glob,Grep";
 
 /// The CLI's arguments for an attempt of `arm`. The prompt goes on stdin.
-pub fn cli_args(options: &ParentOptions, arm: Arm) -> Vec<String> {
-    let (tools, allowed) = if arm == Arm::Parent {
+pub fn cli_args(options: &ParentOptions, arm: &Arm) -> Vec<String> {
+    let (tools, allowed) = if *arm == Arm::Parent {
         (PARENT_TOOLS, PARENT_ALLOWED)
     } else {
         (ALONE_TOOLS, ALONE_ALLOWED)
@@ -118,8 +118,8 @@ pub fn cli_args(options: &ParentOptions, arm: Arm) -> Vec<String> {
 
 /// The prompt: the arm's instructions, then the task's brief. `limit` is the
 /// `parent` arm's delegation limit.
-pub fn prompt(arm: Arm, limit: u32, brief: &str) -> String {
-    let instructions = if arm == Arm::Parent {
+pub fn prompt(arm: &Arm, limit: u32, brief: &str) -> String {
+    let instructions = if *arm == Arm::Parent {
         format!(
             "You lead the work on a small project in the current directory, and lakeija, a \
              coding agent, does it. You cannot edit files yourself. Get the work done by \
@@ -335,7 +335,7 @@ pub struct CliRun {
 /// at `options.timeout`. An error means the CLI could not be started.
 pub async fn run_cli(
     options: &ParentOptions,
-    arm: Arm,
+    arm: &Arm,
     work: &Path,
     env: &[(String, String)],
     prompt: &str,

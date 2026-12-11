@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use lakeija_agent::model::openai::OpenAiChat;
 use lakeija_config::ModelSettings;
+use lakeija_evals::relay::Upstream;
 use lakeija_evals::{FixedModel, ModelSource, cli::run_cli};
 
 fn openai(settings: &ModelSettings) -> Result<Arc<dyn ModelSource>, String> {
@@ -17,9 +18,13 @@ fn openai(settings: &ModelSettings) -> Result<Arc<dyn ModelSource>, String> {
         settings.api_key.clone(),
     )
     .map_err(|error| error.to_string())?;
+    // The agent arms' relay forwards to the same endpoint. A base URL it
+    // cannot take leaves them without one, and their attempts say so.
+    let endpoint = Upstream::new(&settings.base_url, settings.api_key.as_deref()).ok();
     Ok(Arc::new(FixedModel {
         name: settings.model.clone(),
         client: Arc::new(client),
+        endpoint,
     }))
 }
 

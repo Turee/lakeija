@@ -226,7 +226,7 @@ struct RunArgs {
     /// logged in), which may only delegate to lakeija; `parent-alone` runs it
     /// on its own, and needs no lakeija model. The parent arms run only when
     /// named.
-    #[arg(long, value_enum)]
+    #[arg(long, value_name = "ARM", value_parser = built_in_arm())]
     arm: Vec<Arm>,
     /// Attempts per task and arm.
     #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..))]
@@ -281,6 +281,13 @@ struct RunArgs {
     /// next to this program, else the one on the PATH.
     #[arg(long, value_name = "PATH")]
     lakeija_bin: Option<PathBuf>,
+}
+
+/// The parser of `--arm`: the built-in arms' names.
+fn built_in_arm() -> impl clap::builder::TypedValueParser<Value = Arm> {
+    use clap::builder::TypedValueParser;
+    clap::builder::PossibleValuesParser::new(Arm::BUILT_IN.iter().map(|(name, _)| *name))
+        .map(|name| Arm::from_name(&name))
 }
 
 fn positive_usd(text: &str) -> Result<f64, String> {
@@ -375,7 +382,7 @@ pub async fn run_cli(
         let mut arms = Vec::new();
         for arm in &args.arm {
             if !arms.contains(arm) {
-                arms.push(*arm);
+                arms.push(arm.clone());
             }
         }
         arms
@@ -411,7 +418,7 @@ pub async fn run_cli(
     let dirs = Dirs::from_env(env);
     // Without an arm that runs lakeija, no lakeija model is needed: the run's
     // model is the parent's.
-    let needs_lakeija = arms.iter().any(|arm| arm.runs_lakeija());
+    let needs_lakeija = arms.iter().any(|arm| arm.uses_lakeija_model());
     let settings = if needs_lakeija {
         // A scratch directory with no lakeija.json: the model is the home
         // config's and the environment's, never a project's.
@@ -451,7 +458,7 @@ pub async fn run_cli(
         // The parent's own records name the parent's model, in every run.
         if let Some(other) = records
             .iter()
-            .filter(|record| record.arm.runs_lakeija() == needs_lakeija)
+            .filter(|record| record.arm.uses_lakeija_model() == needs_lakeija)
             .find(|record| record.model != run_model)
         {
             return fail(format!(

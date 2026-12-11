@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# The fake adapter's run, in the jail. In probe mode it prints its version;
+# in an attempt it runs the test's scenario.sh, with `request` and `post` for
+# HTTP through the relay over bash's /dev/tcp.
+set -u
+if [ "$AGENT_MODE" = probe ]; then
+  echo "fake-agent 0.1.0"
+  exit 0
+fi
+
+# AGENT_BASE_URL is http://127.0.0.1:<port><base path>.
+hostport=${AGENT_BASE_URL#http://}
+BASE_PATH=/${hostport#*/}
+[ "$BASE_PATH" = "/$hostport" ] && BASE_PATH=
+hostport=${hostport%%/*}
+HOST=${hostport%:*}
+PORT=${hostport##*:}
+
+# request METHOD PATH [BODY]: the raw answer, over a connection of its own.
+request() {
+  local body=${3-}
+  exec 3<>"/dev/tcp/$HOST/$PORT" || return 1
+  printf '%s %s HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' \
+    "$1" "$2" "$hostport" "$AGENT_API_KEY" "${#body}" "$body" >&3
+  cat <&3
+  exec 3<&-
+}
+
+# post: a model request to the chat endpoint; prints the status line.
+post() {
+  request POST "$BASE_PATH/chat/completions" '{"model":"'"$AGENT_MODEL"'"}' | head -n1 | tr -d '\r'
+}
+
+if [ -f /eval/adapter/scenario.sh ]; then
+  . /eval/adapter/scenario.sh
+fi

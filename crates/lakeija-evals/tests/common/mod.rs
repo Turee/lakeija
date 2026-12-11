@@ -69,7 +69,11 @@ impl ModelSource for Scripts {
         self.name.clone()
     }
     fn client(&self, task: &str, arm: Arm, attempt: u32) -> Arc<dyn ModelClient> {
-        let model = Arc::new(ScriptedModel::new((self.script)(task, arm, attempt)));
+        let model = Arc::new(ScriptedModel::new((self.script)(
+            task,
+            arm.clone(),
+            attempt,
+        )));
         self.made
             .lock()
             .unwrap()
