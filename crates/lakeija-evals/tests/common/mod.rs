@@ -145,3 +145,22 @@ pub fn failing_bwrap() -> (tempfile::TempDir, PathBuf) {
     .unwrap();
     (dir, PathBuf::from(path))
 }
+
+/// The fake agent adapter's directory.
+pub fn fake_adapter() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agents/fake")
+}
+
+/// A copy of the fake adapter, with the test's files (`scenario.sh`,
+/// `locate.sh`, `usage.sh`, or a replacement `run`).
+pub fn adapter_copy(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for entry in std::fs::read_dir(fake_adapter()).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), dir.path().join(entry.file_name())).unwrap();
+    }
+    for (name, text) in files {
+        std::fs::write(dir.path().join(name), text).unwrap();
+    }
+    dir
+}
