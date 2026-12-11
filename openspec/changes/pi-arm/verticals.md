@@ -16,11 +16,11 @@ warnings` and `cargo test --workspace` green in `nix develop`.
 
 | # | Vertical | Issue | Type | Tier | Verified with | Blocked by | Delivers |
 |---|----------|-------|------|------|---------------|------------|----------|
-| 1 | The model relay | TBD | AFK | hard | new `tests/agent_relay.rs` (fake model server, bash `/dev/tcp` client in a bwrap jail) | - | hidden `agent-relay` subcommand; host-side proxy over a Unix socket: path prefix, key added outside, streaming, POST count and turn limit |
-| 2 | The agent attempt and the adapter contract | TBD | AFK | hard | new `tests/agent_arm.rs` with the fake adapter and the fake model server; record round-trip unit tests | 1 | adapter loading, `locate`/`run`/`usage`, the agent jail with python3, pytest and `test-python`, budgets, outcome, transcripts, `Arm::Agent`; the solvability test |
-| 3 | Agent arms in `lakeija-evals run` | TBD | AFK | medium | `tests/cli.rs` and `tests/agent_arm.rs` through the CLI; summary unit tests; review of `ADAPTERS.md` | 2 | `--agent`, `--arm <name>`, the probe and its exit-2 errors, model requirement, summary "made with", resume and report with agent arms, `ADAPTERS.md`, README |
-| 4 | The pi adapter | TBD | AFK | medium | new `tests/pi_arm.rs` with a fake `pi` install tree | 3 | embedded `agents/pi/` (`locate`, `run`, `usage`), `--arm pi`, a clear error without `pi`, numbers from pi's JSON events, README section |
-| 5 | One real pi attempt | TBD | HITL | medium | needs human: the project orchestrator runs it when the PR is green | 4 | one real `--arm pi --arm lakeija --repeat 1` on one imported polyglot task; flags, relay compat and token parsing confirmed; numbers stay off the repository |
+| 1 | The model relay | #69 | AFK | hard | new `tests/agent_relay.rs` (fake model server, bash `/dev/tcp` client in a bwrap jail) | - | hidden `agent-relay` subcommand; host-side proxy over a Unix socket: path prefix, key added outside, streaming, POST count and turn limit |
+| 2 | The agent attempt and the adapter contract | #70 | AFK | hard | new `tests/agent_arm.rs` with the fake adapter and the fake model server; record round-trip unit tests | 1 | adapter loading, `locate`/`run`/`usage`, the agent jail with python3, pytest and `test-python`, budgets, outcome, transcripts, `Arm::Agent`; the solvability test |
+| 3 | Agent arms in `lakeija-evals run` | #71 | AFK | medium | `tests/cli.rs` and `tests/agent_arm.rs` through the CLI; summary unit tests; review of `ADAPTERS.md` | 2 | `--agent`, `--arm <name>`, the probe and its exit-2 errors, model requirement, summary "made with", resume and report with agent arms, `ADAPTERS.md`, README |
+| 4 | The pi adapter | #72 | AFK | medium | new `tests/pi_arm.rs` with a fake `pi` install tree | 3 | embedded `agents/pi/` (`locate`, `run`, `usage`), `--arm pi`, a clear error without `pi`, numbers from pi's JSON events, README section |
+| 5 | One real pi attempt | #73 | HITL | medium | needs human: the project orchestrator runs it when the PR is green | 4 | one real `--arm pi --arm lakeija --repeat 1` on one imported polyglot task; flags, relay compat and token parsing confirmed; numbers stay off the repository |
 
 ## 1. The model relay <a id="v1-the-model-relay"></a>
 
@@ -32,7 +32,7 @@ warnings` and `cargo test --workspace` green in `nix develop`.
   `/dev/tcp` client as its child: a POST, a GET outside the prefix, a streamed answer, the
   turn limit, `1.1.1.1:80`, and a dump of the jail's environment and command lines.
 - **Blocked by:** None
-- **Issue:** TBD
+- **Issue:** #69
 - **Specs:** agent-arms: The model relay; What the relay forwards; Budgets of an agent arm (the
   turn-limit part); The key stays out (the relay part)
 - **Human step:** None
@@ -68,7 +68,7 @@ at the versions already in `Cargo.lock`.
   per-test `scenario.sh`), the fake model server, and the polyglot fixture. Unit tests for
   adapter loading and for record round-trips, old lines included.
 - **Blocked by:** 1
-- **Issue:** TBD
+- **Issue:** #70
 - **Specs:**
   - agent-arms: An adapter is a directory; A malformed adapter (loading); locate; The agent jail;
     Nothing else of the host; The jail's PATH; A jail that fails in an attempt; What run is
@@ -125,7 +125,7 @@ limit.
   the fake adapter, the fake model server and `common::failing_bwrap`. Summary unit tests.
   The change orchestrator reviews `ADAPTERS.md` against the code.
 - **Blocked by:** 2
-- **Issue:** TBD
+- **Issue:** #71
 - **Specs:**
   - agent-arms: Choosing an agent arm; A malformed adapter (exit 2); A failing locate; Agent
     arms never run unjailed; An agent record (the summary);
@@ -180,7 +180,7 @@ The README's evals section gains the agent arms, with a link to it.
   (`node_modules/.bin/pi` → `pkg/dist/bundle/cli.js`, a bash script) on the test's `PATH`,
   the fake model server, and canned event files for the parsing cases
 - **Blocked by:** 3
-- **Issue:** TBD
+- **Issue:** #72
 - **Specs:** agent-arms: The pi adapter; pi's configuration; How pi is started; pi's numbers;
   pi's outcome
 - **Human step:** None
@@ -216,7 +216,7 @@ compared.
 - **Verified with:** needs human. The project orchestrator runs it with the endpoint on the
   runner and looks at the result.
 - **Blocked by:** 4
-- **Issue:** TBD
+- **Issue:** #73
 - **Specs:** agent-arms: How pi is started; pi's numbers; pi's outcome (confirmed live)
 - **Human step:** the project orchestrator runs the attempt and reports back
 
