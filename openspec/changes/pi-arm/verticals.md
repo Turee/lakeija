@@ -47,15 +47,15 @@ at the versions already in `Cargo.lock`.
 
 **Acceptance:**
 
-- [ ] 1.1 A POST from the jail to `$BASE/chat/completions` with `Authorization: Bearer placeholder` reaches the fake server at its own base path with `Authorization: Bearer sk-test`, and the answer returns to the client.
-- [ ] 1.2 A request outside the base path gets 403 and never reaches the server. A connection to `1.1.1.1:80` from the jail fails.
-- [ ] 1.3 An SSE answer sent in three chunks a second apart reaches the client chunk by chunk. The first chunk is read before the last is sent.
-- [ ] 1.4 With a turn limit of 2, the third POST gets 429 and is not forwarded. The host side reports 2 forwarded and a refusal.
-- [ ] 1.5 The jail's environment, its processes' command lines and its files hold neither `sk-test` nor the server's address with its port.
-- [ ] 1.6 `agent-relay` exits with its child's exit code, and leaves no process behind when the child ends or the jail is killed.
-- [ ] 1.7 There is one relay per attempt. Four attempts' relays at once (as with `--jobs 4`), and one agent holding several connections at once, each get only their own answers. The turn count stays per attempt.
-- [ ] 1.8 There is no short timeout: a fake server that waits 70 s before its first byte, then streams slowly, still reaches the client. The only limit is the attempt's wall time.
-- [ ] 1.9 Whatever the relay logs or reports holds neither the base URL nor the key, and no request or response body is stored.
+- [x] 1.1 A POST from the jail to `$BASE/chat/completions` with `Authorization: Bearer placeholder` reaches the fake server at its own base path with `Authorization: Bearer sk-test`, and the answer returns to the client.
+- [x] 1.2 A request outside the base path gets 403 and never reaches the server. A connection to `1.1.1.1:80` from the jail fails.
+- [x] 1.3 An SSE answer sent in three chunks a second apart reaches the client chunk by chunk. The first chunk is read before the last is sent.
+- [x] 1.4 With a turn limit of 2, the third POST gets 429 and is not forwarded. The host side reports 2 forwarded and a refusal.
+- [x] 1.5 The jail's environment, its processes' command lines and its files hold neither `sk-test` nor the server's address with its port.
+- [x] 1.6 `agent-relay` exits with its child's exit code, and leaves no process behind when the child ends or the jail is killed.
+- [x] 1.7 There is one relay per attempt. Four attempts' relays at once (as with `--jobs 4`), and one agent holding several connections at once, each get only their own answers. The turn count stays per attempt.
+- [x] 1.8 There is no short timeout: a fake server that waits 70 s before its first byte, then streams slowly, still reaches the client. The only limit is the attempt's wall time.
+- [x] 1.9 Whatever the relay logs or reports holds neither the base URL nor the key, and no request or response body is stored.
 
 ## 2. The agent attempt and the adapter contract <a id="v2-the-agent-attempt-and-the-adapter-contract"></a>
 
