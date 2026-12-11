@@ -229,7 +229,7 @@ project orchestrator, and never go in the public issue, a commit or the PR.
 
 **Acceptance:**
 
-- [ ] 5.1 The real pi starts in the jail, reaches the model through the relay, and ends with outcome `done` or `failed`, not a harness error.
-- [ ] 5.2 The record's turns equal the relay's `agent_requests`, or the difference is explained, and its token counts are non-zero.
-- [ ] 5.3 The transcript shows pi's bash tool ran in `/work`, and `test-python` ran in the jail.
-- [ ] 5.4 The repository, the issue and the PR hold no endpoint, host name, key or measurement.
+- [x] 5.1 The real pi starts in the jail, reaches the model through the relay, and ends with outcome `done` or `failed`, not a harness error.
+- [x] 5.2 The record's turns equal the relay's `agent_requests`, or the difference is explained, and its token counts are non-zero.
+- [x] 5.3 The transcript shows pi's bash tool ran in `/work`, and `test-python` ran in the jail.
+- [x] 5.4 The repository, the issue and the PR hold no endpoint, host name, key or measurement.
