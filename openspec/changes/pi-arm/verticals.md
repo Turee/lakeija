@@ -192,21 +192,21 @@ compared.
 
 **Acceptance:**
 
-- [ ] 4.1 `--arm pi` with the fake `pi`:
+- [x] 4.1 `--arm pi` with the fake `pi`:
   - its arguments hold `--mode json`, `--no-session`, `--agent-dir /home/agent/...`, every `--no-` flag of the spec, `--no-approve`, `--offline`, `--tools read,bash,edit,write` and `--model lakeija-evals/<model>`;
   - stdin ends with the brief;
   - the saved `models.json` holds the relay URL and the literal `$AGENT_API_KEY`;
   - `settings.json` names the jail's bash.
-- [ ] 4.2 The fake `pi`'s probe prints a version, and the summary shows it.
-- [ ] 4.3 Without `pi` on the `PATH`, `--arm pi` exits 2 naming `pi`, and no task is set up.
-- [ ] 4.4 These event files give the spec's numbers and outcomes:
+- [x] 4.2 The fake `pi`'s probe prints a version, and the summary shows it.
+- [x] 4.3 Without `pi` on the `PATH`, `--arm pi` exits 2 naming `pi`, and no task is set up.
+- [x] 4.4 These event files give the spec's numbers and outcomes:
   - two turns with cache tokens;
   - a final `error` with a message;
   - a final `length`;
   - no assistant message;
   - a non-zero exit.
-- [ ] 4.5 A fake `pi` that edits the solution and runs `test-python` in the jail gets a passing grade.
-- [ ] 4.6 Nothing the fake `pi` saved, and no output file, holds the real key or the fake server's address with its port. The operator's `~/.pi` is not bound: the fake `pi` lists `$HOME` and finds only the attempt's files.
+- [x] 4.5 A fake `pi` that edits the solution and runs `test-python` in the jail gets a passing grade.
+- [x] 4.6 Nothing the fake `pi` saved, and no output file, holds the real key or the fake server's address with its port. The operator's `~/.pi` is not bound: the fake `pi` lists `$HOME` and finds only the attempt's files.
 
 ## 5. One real pi attempt <a id="v5-one-real-pi-attempt"></a>
 
