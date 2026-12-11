@@ -20,7 +20,7 @@ warnings` and `cargo test --workspace` green in `nix develop`.
 | 2 | The agent attempt and the adapter contract | TBD | AFK | hard | new `tests/agent_arm.rs` with the fake adapter and the fake model server; record round-trip unit tests | 1 | adapter loading, `locate`/`run`/`usage`, the agent jail with python3, pytest and `test-python`, budgets, outcome, transcripts, `Arm::Agent`; the solvability test |
 | 3 | Agent arms in `lakeija-evals run` | TBD | AFK | medium | `tests/cli.rs` and `tests/agent_arm.rs` through the CLI; summary unit tests; review of `ADAPTERS.md` | 2 | `--agent`, `--arm <name>`, the probe and its exit-2 errors, model requirement, summary "made with", resume and report with agent arms, `ADAPTERS.md`, README |
 | 4 | The pi adapter | TBD | AFK | medium | new `tests/pi_arm.rs` with a fake `pi` install tree | 3 | embedded `agents/pi/` (`locate`, `run`, `usage`), `--arm pi`, a clear error without `pi`, numbers from pi's JSON events, README section |
-| 5 | One real pi attempt | TBD | HITL | medium | needs human: the operator's endpoint on the runner | 4 | one real `--arm pi --arm lakeija --repeat 1` on one imported polyglot task; flags, relay compat and token parsing confirmed; reported over the bus only |
+| 5 | One real pi attempt | TBD | HITL | medium | needs human: the project orchestrator runs it when the PR is green | 4 | one real `--arm pi --arm lakeija --repeat 1` on one imported polyglot task; flags, relay compat and token parsing confirmed; numbers stay off the repository |
 
 ## 1. The model relay <a id="v1-the-model-relay"></a>
 
@@ -53,6 +53,9 @@ at the versions already in `Cargo.lock`.
 - [ ] 1.4 With a turn limit of 2, the third POST gets 429 and is not forwarded. The host side reports 2 forwarded and a refusal.
 - [ ] 1.5 The jail's environment, its processes' command lines and its files hold neither `sk-test` nor the server's address with its port.
 - [ ] 1.6 `agent-relay` exits with its child's exit code, and leaves no process behind when the child ends or the jail is killed.
+- [ ] 1.7 There is one relay per attempt. Four attempts' relays at once (as with `--jobs 4`), and one agent holding several connections at once, each get only their own answers. The turn count stays per attempt.
+- [ ] 1.8 There is no short timeout: a fake server that waits 70 s before its first byte, then streams slowly, still reaches the client. The only limit is the attempt's wall time.
+- [ ] 1.9 Whatever the relay logs or reports holds neither the base URL nor the key, and no request or response body is stored.
 
 ## 2. The agent attempt and the adapter contract <a id="v2-the-agent-attempt-and-the-adapter-contract"></a>
 
@@ -99,7 +102,7 @@ limit.
   - cannot see the harness's home directory;
   - gets the prompt on stdin and in `AGENT_PROMPT_FILE`, with `AGENT_MODEL`, the relay URL and the placeholder key.
 - [ ] 2.4 Writes to `/work` stay in the copy. Writes to `$HOME` and `/tmp` reach no host path outside the attempt's own directories.
-- [ ] 2.5 Turn and wall-time budgets:
+- [ ] 2.5 Turn and wall-time budgets, each ending `budget_exhausted` and never `failed` or a harness error:
   - `--max-turns 2` with three POSTs ends `budget_exhausted` naming the turn limit;
   - a sleeping `run` past a 1-second wall time ends `budget_exhausted` within a few seconds with no jail process left;
   - the check runs in both cases.
@@ -161,6 +164,11 @@ The README's evals section gains the agent arms, with a link to it.
 - [ ] 3.4 The summary names `fake` with the probe's version. An agent row shows turns and tokens in the lakeija columns and `-` for patch numbers.
 - [ ] 3.5 `--resume` skips recorded agent attempts and reruns harness errors. `report` merges a run with agent arms and one without.
 - [ ] 3.6 `ADAPTERS.md` matches the code. The fake adapter in `tests/fixtures/agents/fake/` follows it. Nothing in the repository names an outside agent other than pi.
+- [ ] 3.7 `ADAPTERS.md` is enough to write an adapter for a Python-based agent without reading the harness source. It states exactly:
+  - what `locate` may bind (absolute existing paths, read-only, at the same path), with a Python virtualenv or interpreter as the example;
+  - every variable `run` gets, and the jail's layout and `PATH`;
+  - the JSON schema of `usage`'s line, with an example;
+  - the exit codes and errors.
 
 ## 4. The pi adapter <a id="v4-the-pi-adapter"></a>
 
@@ -203,25 +211,25 @@ compared.
 ## 5. One real pi attempt <a id="v5-one-real-pi-attempt"></a>
 
 - **Type:** HITL
-- **Tier:** medium. A by-hand run: a worker or the change orchestrator runs it once the
-  endpoint is available, and reads the transcript.
-- **Verified with:** needs human. The operator or project orchestrator provides
-  `LAKEIJA_BASE_URL`, `LAKEIJA_MODEL` and `LAKEIJA_API_KEY` on the runner, and looks at the
-  result.
+- **Tier:** medium. A by-hand run by the project orchestrator, once the PR is green. No
+  worker reads the key file.
+- **Verified with:** needs human. The project orchestrator runs it with the endpoint on the
+  runner and looks at the result.
 - **Blocked by:** 4
 - **Issue:** TBD
 - **Specs:** agent-arms: How pi is started; pi's numbers; pi's outcome (confirmed live)
-- **Human step:** the endpoint for one run, and a look at its result
+- **Human step:** the project orchestrator runs the attempt and reports back
 
-`lakeija-evals polyglot import`, then `lakeija-evals run --tasks <dir> --task <one>
---arm pi --arm lakeija --repeat 1`, with the real pi. Fix what the live run shows, such as
-`compat` fields in `models.json` or event shapes, with tests for each fix. Report the outcome,
-turns, tokens and wall time to the project orchestrator over the bus. Never put them in the
-public issue, a commit or the PR.
+The change orchestrator tells the project orchestrator when the PR is green. The project
+orchestrator runs `lakeija-evals polyglot import`, then `lakeija-evals run --tasks <dir> --task <one>
+--arm pi --arm lakeija --repeat 1`, with the real pi. What the live run shows, such as
+`compat` fields in `models.json` or event shapes, comes back to the change orchestrator over the
+bus. A worker fixes it, with a test for each fix and without the key. The numbers stay with the
+project orchestrator, and never go in the public issue, a commit or the PR.
 
 **Acceptance:**
 
 - [ ] 5.1 The real pi starts in the jail, reaches the model through the relay, and ends with outcome `done` or `failed`, not a harness error.
 - [ ] 5.2 The record's turns equal the relay's `agent_requests`, or the difference is explained, and its token counts are non-zero.
 - [ ] 5.3 The transcript shows pi's bash tool ran in `/work`, and `test-python` ran in the jail.
-- [ ] 5.4 The numbers went to the project orchestrator over the bus. The repository, the issue and the PR hold no endpoint, host name, key or measurement.
+- [ ] 5.4 The repository, the issue and the PR hold no endpoint, host name, key or measurement.
