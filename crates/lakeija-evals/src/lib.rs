@@ -19,6 +19,7 @@ pub mod parent;
 pub mod polyglot;
 pub mod relay;
 pub mod sandbox;
+pub mod shipped;
 pub mod spawn;
 pub mod suite;
 pub mod summary;

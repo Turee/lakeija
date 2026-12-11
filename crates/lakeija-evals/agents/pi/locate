@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# pi's locate (host): find `pi` on the PATH, resolve it through its symlinks,
+# and say what the jail must hold for it: the package's install root, and the
+# directories of node and bash. It only looks for paths; it never runs pi.
+set -eu
+
+pi=$(command -v pi 2>/dev/null || true)
+if [ -z "$pi" ]; then
+  echo "pi is not installed: no \`pi\` was found on the PATH (install the pi coding agent, or add its directory to the PATH)" >&2
+  exit 1
+fi
+cli=$(readlink -f "$pi")
+if [ ! -f "$cli" ]; then
+  echo "pi is broken: \`$pi\` resolves to $cli, which is not a file" >&2
+  exit 1
+fi
+bash_bin=$(command -v bash 2>/dev/null || true)
+if [ -z "$bash_bin" ]; then
+  echo "no \`bash\` was found on the PATH, and pi's bash tool needs one" >&2
+  exit 1
+fi
+node_bin=$(command -v node 2>/dev/null || true)
+
+exec python3 -I -c '
+import json, os, sys
+
+cli, bash_bin, node_bin, home = sys.argv[1:]
+system = ("/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/", "/nix/store/",
+          "/run/current-system/", "/etc/")
+
+# The install root: the directory above the outermost node_modules on the
+# resolved path, or the script'"'"'s own directory when there is none.
+parts = cli.split("/")
+if "node_modules" in parts:
+    cut = parts.index("node_modules")
+    root = "/".join(parts[:cut]) or "/"
+    # Never bind a home directory (or a parent of one) for the sake of a
+    # node_modules in it: bind that node_modules only.
+    if home and (home == root or home.startswith(root.rstrip("/") + "/")):
+        root = "/".join(parts[: cut + 1])
+else:
+    root = os.path.dirname(cli)
+
+binds, path = [], []
+def add(entries, directory):
+    if directory not in entries:
+        entries.append(directory)
+
+if not root.startswith(system):
+    add(binds, root)
+# node and bash were found on the PATH. A directory under the system
+# directories is in the jail already, and its place on the jail'"'"'s PATH is the
+# harness'"'"'s own, so that it does not shadow the dev shell'"'"'s python3 with
+# pytest. Any other directory is bound, and put on the jail'"'"'s PATH.
+for tool in (node_bin, bash_bin):
+    if tool:
+        directory = os.path.dirname(tool)
+        if not directory.startswith(system):
+            add(binds, directory)
+            add(path, directory)
+
+print(json.dumps({
+    "binds": binds,
+    "path": path,
+    "env": {"PI_CLI": cli, "PI_BASH": bash_bin},
+}))
+' "$cli" "$bash_bin" "$node_bin" "${HOME:-}"

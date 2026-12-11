@@ -13,7 +13,8 @@ when the agent is not public.
 
 This document is the whole contract (version 1). You do not need the harness source to write an
 adapter. The fake adapter used by the tests, in `tests/fixtures/agents/fake/`, follows it, and
-so do the two examples at the end, which the tests run.
+so do the two examples at the end, which the tests run. The adapter that ships with the
+program, `agents/pi/`, is a third, real one: bash for `locate` and `run`, and Python for `usage`.
 
 Contents: [Files](#files) · [locate](#locate) · [The jail](#the-jail) · [run](#run) ·
 [The model relay](#the-model-relay) · [Budgets and outcome](#budgets-and-outcome) ·
