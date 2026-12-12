@@ -9,7 +9,6 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::apply_patch::ApplyPatch;
 use crate::budget::BudgetMeter;
 use crate::commands::{HostProcess, RegisteredCommand, prompt_listing, shadowing};
 use crate::finish::{Finish, FinishSlot};
@@ -60,26 +59,10 @@ You are a coding agent. You work through one tool, `bash`: {what}
 
 - Your brief, the task to do, is in /task/brief.md (read-only).
 - Your budgets, and what is left of them, are in /task/budget (read-only).
-{host}- Edit files with `apply-patch`, a git diff on stdin: whole files added, deleted or changed, or \
-nothing. Line numbers may be approximate; hunks are found by their context lines. New and \
-deleted files use /dev/null. `git apply` works the same. Example:
-apply-patch <<'EOF'
-diff --git a/src/main.rs b/src/main.rs
---- a/src/main.rs
-+++ b/src/main.rs
-@@ -1,3 +1,3 @@
- context line
--old line
-+new line
- context line
-diff --git a/new.txt b/new.txt
---- /dev/null
-+++ b/new.txt
-@@ -0,0 +1 @@
-+a new file
-EOF
+{host}- Read and change files with shell commands, for example `cat > file <<'EOF'` to write one \
+and `sed -i` to change one.
 - `git` is the real git, for reading history (log, diff, show, blame, status). `.git` is \
-read-only and git writes are not allowed, except `git apply`.
+read-only and git writes are not allowed.
 - End the run with `finish <done|ask|failed> <reason>`: `done` when the task is complete, `ask` \
 when you need an answer from whoever gave you the task (the reason is your question), `failed` \
 when you cannot do it. Nothing else ends the run.{}",
@@ -422,8 +405,6 @@ async fn drive(
     // The run's own commands come first, so that a host command of the same
     // name replaces them.
     let mut host_commands: Vec<Arc<dyn HostCommand>> = vec![
-        Arc::new(ApplyPatch::new("apply-patch")),
-        Arc::new(ApplyPatch::new("apply_patch")),
         Arc::new(GitCommand::new(&settings.project_dir)),
     ];
     host_commands.extend(commands.iter().map(|command| {
