@@ -127,6 +127,13 @@ cargo build --release
 
 The binary is `target/release/lakeija` (`target/debug/lakeija` without `--release`).
 
+Where the `kache` compile cache is installed, the dev shell uses it as a compile
+cache (`RUSTC_WRAPPER`). Build a binary that you hand to others without the cache:
+
+```sh
+RUSTC_WRAPPER= cargo build --release
+```
+
 ## Configure
 
 lakeija talks to an OpenAI-style chat completions endpoint. It is configured by two JSON files
